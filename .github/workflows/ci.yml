@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  host:
+    name: Host tests & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure Clippy component
+        run: rustup component add clippy
+      - name: Run workspace tests
+        run: cargo test --workspace --all-targets --release --locked
+      - name: Run voice frontend-feature tests
+        run: cargo test -p runevox-voice --features frontend --all-targets --release --locked
+      - name: Run Clippy
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p runevox-voice --features frontend --all-targets --locked -- -D warnings
+      - name: Verify CREDITS paths
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("CREDITS").read_text(encoding="utf-8")
+          paths = sorted(set(re.findall(r'`((?:crates|research|android|docs)/[^`]+)`', text)))
+          missing = [p for p in paths if not Path(p).exists()]
+          assert not missing, f"CREDITS cites missing paths: {missing}"
+          print(f"Verified {len(paths)} repository paths in CREDITS")
+          PY
+
+  android-check:
+    name: Android ARM64 & x86_64 Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add Android Rust targets and Clippy
+        run: |
+          rustup component add clippy
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Check runevox-android for aarch64-linux-android and x86_64-linux-android
+        run: |
+          cargo clippy --target aarch64-linux-android -p runevox-android --locked -- -D warnings
+          cargo clippy --target x86_64-linux-android -p runevox-android --locked -- -D warnings

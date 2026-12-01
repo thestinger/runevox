@@ -1,0 +1,38 @@
+[package]
+name = "runevox-runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libm = "0.2.16"
+runevox-model = { path = "../runevox-model" }
+
+[[bin]]
+name = "runevox-verify-english"
+path = "src/bin/verify_english.rs"
+
+[[bin]]
+name = "runevox-verify-g2p"
+path = "src/bin/verify_g2p.rs"
+
+[[bin]]
+name = "runevox-benchmark-g2p"
+path = "src/bin/benchmark_g2p.rs"
+
+[[bin]]
+name = "runevox-pack-g2p-v2"
+path = "src/bin/pack_g2p_v2.rs"
+
+[[bin]]
+name = "runevox-pack-lexicon"
+path = "src/bin/pack_lexicon.rs"
+
+[[bin]]
+name = "runevox-phonemize-batch"
+path = "src/bin/phonemize_batch.rs"
+
+[lints]
+workspace = true

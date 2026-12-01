@@ -1,0 +1,32 @@
+[package]
+name = "runevox-voice"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+frontend = ["dep:runevox-runtime"]
+
+[dependencies]
+libm = "0.2.16"
+runevox-model = { path = "../runevox-model" }
+runevox-runtime = { path = "../runevox-runtime", optional = true }
+
+[[bin]]
+name = "runevox-pack-v8"
+path = "src/bin/pack_v8.rs"
+
+[[bin]]
+name = "runevox-verify-v8"
+path = "src/bin/verify_v8.rs"
+
+[[bin]]
+name = "runevox-bench-v8"
+path = "src/bin/bench_v8.rs"
+required-features = ["frontend"]
+
+[lints]
+workspace = true
