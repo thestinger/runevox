@@ -28,5 +28,10 @@ name = "runevox-bench-v8"
 path = "src/bin/bench_v8.rs"
 required-features = ["frontend"]
 
+[[bin]]
+name = "runevox-render-v8"
+path = "src/bin/render_v8.rs"
+required-features = ["frontend"]
+
 [lints]
 workspace = true

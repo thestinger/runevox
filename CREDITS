@@ -61,9 +61,11 @@ License: Apache License, Version 2.0
 - Runtime pronunciation dictionary asset `lexicon.bin` (`GOSLEX2\0`, `923,499`
   bytes, SHA-256
   `a6d76b3db23e9c05448b908133aa17b18b8d0ff46c7a66862d93491ec6b5010c`, distributed
-  outside this git tree): losslessly repacked from `misaki/data/us_gold.json`
-  (via the `GOSLEX1\0` table) into the front-coded 6-bit packed `GOSLEX2\0`
-  format consumed by `crates/runevox-model/src/text_frontend.rs` and
+  outside this git tree): losslessly packed from `misaki/data/us_gold.json`
+  (directly or via the legacy `GOSLEX1\0` table using
+  `crates/runevox-runtime/src/bin/pack_lexicon.rs`) into the front-coded 6-bit
+  packed `GOSLEX2\0` format consumed by
+  `crates/runevox-model/src/text_frontend.rs` and
   `crates/runevox-runtime/src/english/`.
 - `crates/runevox-runtime/src/english/` is a clean-slate Rust English TTS
   frontend written to emit the `PHONE_SYMBOLS` IPA inventory and consume
@@ -75,8 +77,9 @@ Runtime G2P v2 weight asset `g2p-v2.tensors` (SHA-256
 `a59c4aea9ee80163c4d02fd3fab85d911caee37388af8d03a25d61e3cddb1fbe`, `1,290,240`
 bytes, distributed outside this git tree; executed by
 `crates/runevox-model/src/g2p.rs` and `crates/runevox-runtime/src/g2p_v2.rs`)
-was trained using the Apache-2.0 Misaki English lexicon above together with the
-following third-party corpora:
+was trained by `research/g2p_v2/` (with external corpora prepared by
+`research/g2p_v2/prep_external_data.py`) using the Apache-2.0 Misaki English
+lexicon above together with the following third-party corpora:
 
 ### CMU Pronouncing Dictionary (`cmudict`)
 

@@ -70,10 +70,11 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
 | --- | --- |
 | `crates/runevox-model` | `#![forbid(unsafe_code)]` `.runevox` archive encoder/validator, `GOSLEX2\0` lossless front-coded lexicon reader/encoder, and G2P v2 schema. Zero external dependencies. |
 | `crates/runevox-runtime` | `#![forbid(unsafe_code)]` linear-time English TTS frontend (`src/english/`), G2P v2 Inkling 2 Mini inference (`src/g2p.rs`, `src/g2p_v2.rs`), abbreviation/URL-aware adaptive phrase splitter (`src/phrase_split.rs`), and Sonic WSOLA processor (`src/sonic.rs`). Only depends on `libm`. |
-| `crates/runevox-voice` | RuneVox v8 (`44.1 kHz` multi-speaker `src/v8/`) whole-phrase planner (`ProsodyFlow` OT-CFM + `A = S * L` knots), strictly-causal acoustic trunk, 75%-overlap harmonic-prior waveform head, ARM64 NEON / `i8mm` / `dotprod` / scalar kernels, packer (`runevox-pack-v8`), parity verifier (`runevox-verify-v8`), and benchmark (`runevox-bench-v8`). Only depends on `libm`. |
+| `crates/runevox-voice` | RuneVox v8 (`44.1 kHz` multi-speaker `src/v8/`) whole-phrase planner (`ProsodyFlow` OT-CFM + `A = S * L` knots), strictly-causal acoustic trunk, 75%-overlap harmonic-prior waveform head, ARM64 NEON / `i8mm` / `dotprod` / scalar kernels, packer (`runevox-pack-v8`), parity verifier (`runevox-verify-v8`), benchmark (`runevox-bench-v8`), and WAV renderer (`runevox-render-v8`, `--features frontend`). Only depends on `libm`. |
 | `crates/runevox-android` | Minimal Android JNI `cdylib` (`Java_app_grapheneos_speechservices_tts_NativeVoice_*`) exposing multi-voice v8 lifecycle and synthesis (`nativeCreateV8`, `nativeGetSampleRate`, `nativeLoadVoice`, `nativeUnloadVoice`, `nativeSynthesizeV8`, `nativeSetCancelled`, `nativeDestroy`), generation-checked `Arc` handle table (up to 16 concurrent engines, 64 voices per engine), batched `rangeStart` word markers, and bounded PCM16 callbacks. |
 | `android/build-native.sh` | Reproducible NDK `arm64-v8a` and `x86_64` build script using `CARGO_ENCODED_RUSTFLAGS` path remapping, `llvm-strip`, and 16 KB ELF LOAD alignment checks. |
-| `research/runevox_v8/` | PyTorch `44.1 kHz` multi-speaker corpus prep (`prep_v84_studio.py`), planner and unified training (`train_planner_v8.py`, `train_unified_v8.py`), acoustic `W8A8` QAT (`qat_v8.py`, freezing the planner while fine-tuning adapter/trunk/head), held-out voice enrollment (`enroll_voice_v8.py`), evaluation (`eval_tts_v8.py`), and folded export (`export_v8.py`). |
+| `research/g2p_v2/` | PyTorch G2P v2 training, external corpus prep (`prep_external_data.py`), 7-model consensus distillation (`run_ensemble_and_student.py`), 100%-data production student (`train_prod100.py`), and `g2p-v2.tensors` staging/export (`export_g2p_v2.py`). |
+| `research/runevox_v8/` | PyTorch `44.1 kHz` multi-speaker corpus prep (`prep_v84_studio.py`), planner and unified training (`train_planner_v8.py`, `train_unified_v8.py`), acoustic `W8A8` QAT (`qat_v8.py`, freezing the planner while fine-tuning adapter/trunk/head), held-out voice enrollment (`enroll_voice_v8.py`), evaluation (`eval_tts_v8.py`), folded export (`export_v8.py`), speaker ranking (`rank_speakers_v8.py`), Tier-1b voice polishing (`polish_voices_v8.py`), and loudness/EQ roster calibration (`calibrate_roster_v8.py`). |
 | `research/runevox_v7/`, `runevox_v6/`, `stage2_v5/`, `stage2_v3/`, `vocos_v4/`, `export_v3v4/` | Prior single-speaker training pipelines, shared losses/discriminators, and tensor staging utilities retained for provenance. |
 | `docs/` | Technical notes: [Architecture](docs/architecture.md), [Model Format](docs/model-format.md), [English Frontend](docs/english-frontend.md). |
 
@@ -128,10 +129,11 @@ Android checkout expects staged outputs under `data/runevox_v8/android/`,
   `a6d76b3db23e9c05448b908133aa17b18b8d0ff46c7a66862d93491ec6b5010c`) and
   `g2p-v2.tensors` (schema v2, `1,290,240` bytes, SHA-256
   `a59c4aea9ee80163c4d02fd3fab85d911caee37388af8d03a25d61e3cddb1fbe`):
-  use prepacked archives from a release bundle, convert a `GOSLEX1\0` lexicon
-  via `runevox-pack-lexicon`, or pack staged G2P v2 tensors via
-  `runevox-pack-g2p-v2`. Training-data provenance is documented in
-  [CREDITS](CREDITS).
+  use prepacked archives from a release bundle, pack directly from Misaki's
+  `us_gold.json` (or convert a legacy `GOSLEX1\0` file) via
+  `runevox-pack-lexicon`, or stage and pack G2P v2 tensors via
+  `research/g2p_v2/export_g2p_v2.py` + `runevox-pack-g2p-v2`. Training-data
+  provenance is documented in [CREDITS](CREDITS).
 
 ### Verify English phonemization on CLI
 
