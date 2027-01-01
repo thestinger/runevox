@@ -1652,37 +1652,138 @@ mod tests {
     }
 
     #[cfg(feature = "frontend")]
+    fn load_frontend(assets: &crate::test_assets::V8Assets) -> EnglishFrontend {
+        let lex = std::fs::read(&assets.lexicon).expect("read lexicon");
+        let g2p = std::fs::read(&assets.g2p).expect("read g2p");
+        EnglishFrontend::from_lexicon_bytes(&lex, &g2p).expect("load frontend")
+    }
+
+    #[cfg(feature = "frontend")]
+    fn check_marked_audio(
+        synth: &mut VoiceSynthesizerV8,
+        text: &str,
+        speed: u16,
+        case: &str,
+    ) -> usize {
+        let mut pcm = Vec::new();
+        let mut markers = Vec::new();
+        let frames = synth
+            .synthesize_with_markers(
+                text,
+                f32::from(speed),
+                1.0,
+                42,
+                PlanOptions::v8_default(),
+                &AtomicBool::new(false),
+                |chunk, words| {
+                    pcm.extend_from_slice(chunk);
+                    markers.extend_from_slice(words);
+                    Ok(true)
+                },
+            )
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(frames, pcm.len(), "{case}");
+        assert!(
+            pcm.iter().all(|s| s.is_finite() && s.abs() < 1.0),
+            "{case}: non-finite or clipped audio"
+        );
+        let energy: f64 = pcm.iter().map(|&s| f64::from(s).powi(2)).sum();
+        let count = u32::try_from(frames).expect("short prompt");
+        assert!(
+            energy > QUIET_RMS_SQ_THRESH * f64::from(count),
+            "{case}: silent"
+        );
+
+        assert!(markers.is_sorted_by_key(|m| m.frame), "{case}: {markers:?}");
+        assert!(
+            markers.iter().all(|m| m.frame < frames as u64),
+            "{case}: {markers:?} outside {frames} frames"
+        );
+        let words: Vec<_> = markers
+            .iter()
+            .map(|m| {
+                text.get(m.byte_start..m.byte_end)
+                    .unwrap_or_else(|| panic!("{case}: invalid marker {m:?}"))
+            })
+            .collect();
+        assert_eq!(words, text.split_whitespace().collect::<Vec<_>>(), "{case}");
+        frames
+    }
+
+    #[cfg(feature = "frontend")]
     #[test]
+    #[ignore = "requires RUNEVOX_V8_TEST_DIR (see README)"]
+    fn v8_release_voices_audio_durations_and_word_markers() {
+        let assets = crate::test_assets::v8_assets();
+        let (base, voice) = crate::v8::session::tests::load_base_and_voice(&assets);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let per_thread = assets.voices.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            for packs in assets.voices.chunks(per_thread) {
+                let mut synth = VoiceSynthesizerV8::from_parts(
+                    load_frontend(&assets),
+                    &base,
+                    Arc::clone(&voice),
+                    ChunkSchedule::default_balanced(),
+                )
+                .expect("build v8 synth");
+                scope.spawn(move || {
+                    for pack in packs {
+                        check_release_voice(&mut synth, pack);
+                    }
+                });
+            }
+        });
+    }
+
+    #[cfg(feature = "frontend")]
+    fn check_release_voice(synth: &mut VoiceSynthesizerV8, pack: &std::path::Path) {
+        let name = pack.display();
+        let bytes = std::fs::read(pack).expect("read voice");
+        let voice = synth
+            .prepare_voice_bytes(&bytes)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        synth.set_voice(voice).expect("switch voice");
+
+        // Broad bounds for normal speech in milliseconds, independent of the native speed cap.
+        for (text, duration_ms) in [
+            ("Settings", 300..=1_300),
+            ("Your battery is running low.", 900..=3_000),
+            (
+                "The download is complete. Tap here to open the file.",
+                2_000..=5_500,
+            ),
+        ] {
+            let mut normal = 0;
+            let mut previous = usize::MAX;
+            for speed in [1_u16, 2, 3, 6] {
+                let case = format!("{name}, {text:?}, {speed}x");
+                let frames = check_marked_audio(synth, text, speed, &case);
+                if speed == 1 {
+                    normal = frames;
+                    let ms = frames * 1_000 / SAMPLE_RATE_44K;
+                    assert!(duration_ms.contains(&ms), "{case}: {ms} ms");
+                }
+                // Leave room for rounding, pause top-ups and Sonic's pitch-period granularity.
+                let scaled = frames * usize::from(speed);
+                assert!(
+                    frames < previous && scaled.abs_diff(normal) <= normal / 5,
+                    "{case}: {frames} frames vs {normal} at 1x"
+                );
+                previous = frames;
+            }
+        }
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    #[ignore = "requires RUNEVOX_V8_TEST_DIR (see README)"]
     #[allow(clippy::too_many_lines)]
     fn v8_end_to_end_request_isolation_single_phrase_parity_and_schedule_invariance() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
-        let explicit_dir = std::env::var_os("RUNEVOX_V8_TEST_DIR").map(std::path::PathBuf::from);
-        let v8_dir = explicit_dir
-            .clone()
-            .unwrap_or_else(|| root.join("data/runevox_v8/android"));
-        let base_path = v8_dir.join("base-en-44k.runevox");
-        let voice_path = v8_dir.join("voices/hifi_6097.rvvoice");
-        let lex_path = root.join("data/runevox_v7/android/lexicon-v2.bin");
-        let g2p_path = root.join("data/stage2_v3/android/g2p-v2.tensors");
-        if explicit_dir.is_none()
-            && !(base_path.is_file()
-                && voice_path.is_file()
-                && lex_path.is_file()
-                && g2p_path.is_file())
-        {
-            return;
-        }
-        let base_bytes = std::fs::read(&base_path).expect("read v8 base");
-        let voice_bytes = std::fs::read(&voice_path).expect("read v8 voice");
-        let lex = std::fs::read(&lex_path).expect("read lexicon");
-        let g2p = std::fs::read(&g2p_path).expect("read g2p");
-
-        let base = BaseModelV8::from_bytes(&base_bytes).expect("load v8 base");
-        let voice = base.prepare_voice_bytes(&voice_bytes).expect("prepare voice");
+        let assets = crate::test_assets::v8_assets();
+        let (base, voice) = crate::v8::session::tests::load_base_and_voice(&assets);
         let make_synth = |schedule: ChunkSchedule| -> VoiceSynthesizerV8 {
-            let frontend = EnglishFrontend::from_lexicon_bytes(&lex, &g2p).expect("load frontend");
+            let frontend = load_frontend(&assets);
             VoiceSynthesizerV8::from_parts(frontend, &base, Arc::clone(&voice), schedule)
                 .expect("build v8 synth")
         };
@@ -1705,7 +1806,10 @@ mod tests {
             .expect("synth single");
         let ids = synth_a.text_to_phone_ids(sentinel).expect("phonemize");
         let mut raw_sess = base
-            .session(Arc::clone(&voice), ChunkSchedule::default_balanced().max_chunk())
+            .session(
+                Arc::clone(&voice),
+                ChunkSchedule::default_balanced().max_chunk(),
+            )
             .expect("raw session");
         raw_sess
             .begin(&ids, opts, PlanNoise::from_seed(42))
@@ -1746,14 +1850,18 @@ mod tests {
         // callback still let the synthesizer run another inference step.
         synth_a.schedule.ramp[1] = usize::MAX;
         let cancel_mid = AtomicBool::new(false);
-        synth_a
+        let partial = synth_a
             .synthesize(multi, 1.0, 1.0, 101, opts, &cancel_mid, |_| {
-                cancel_mid.store(true, Ordering::Relaxed);
+                assert!(
+                    !cancel_mid.swap(true, Ordering::Relaxed),
+                    "audio after cancel"
+                );
                 Ok(true)
             })
             .expect("cancel mid");
         assert!(cancel_mid.load(Ordering::Relaxed));
         synth_a.schedule = ChunkSchedule::default_balanced();
+        assert!(partial > 0 && partial < multi_bal.len());
         assert!(
             synth_a
                 .synthesize(multi, -1.0, 1.0, 102, opts, &cancel, |_| Ok(true))
@@ -1773,8 +1881,10 @@ mod tests {
                 Ok(true)
             })
             .expect("fresh_b");
+        assert_eq!(after_a.len(), single_pcm.len());
         assert_eq!(after_a.len(), fresh_b.len());
         for (i, (&a, &b)) in after_a.iter().zip(fresh_b.iter()).enumerate() {
+            assert_eq!(a.to_bits(), single_pcm[i].to_bits(), "after cancel at {i}");
             assert_eq!(
                 a.to_bits(),
                 b.to_bits(),

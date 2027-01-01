@@ -438,7 +438,7 @@ impl VoiceSessionV8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::kernels::{Epilogue, LinearLayer, PackedLinear, PackedLinearI8};
     use crate::v8::schema::{RVVOICE_V1_SCHEMA_VERSION, rvvoice_v1_specs};
@@ -513,25 +513,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn v8_invalid_begin_with_flow_noise_preserves_active_session_state() {
-        let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
-        let explicit_dir = std::env::var_os("RUNEVOX_V8_TEST_DIR").map(std::path::PathBuf::from);
-        let v8_dir = explicit_dir
-            .clone()
-            .unwrap_or_else(|| workspace.join("data/runevox_v8/android"));
-        let base_path = v8_dir.join("base-en-44k.runevox");
-        let voice_path = v8_dir.join("voices/hifi_6097.rvvoice");
-        if explicit_dir.is_none() && !(base_path.is_file() && voice_path.is_file()) {
-            return;
-        }
-        let base =
-            BaseModelV8::from_bytes(&std::fs::read(&base_path).expect("read v8 base")).expect("load base");
+    pub(crate) fn load_base_and_voice(
+        assets: &crate::test_assets::V8Assets,
+    ) -> (Arc<BaseModelV8>, Arc<PreparedVoiceV8>) {
+        let base_bytes = std::fs::read(&assets.base).expect("read v8 base");
+        let voice_bytes = std::fs::read(&assets.voice_a).expect("read v8 voice");
+        let base = BaseModelV8::from_bytes(&base_bytes).expect("load v8 base");
         let voice = base
-            .prepare_voice_bytes(&std::fs::read(&voice_path).expect("read v8 voice"))
+            .prepare_voice_bytes(&voice_bytes)
             .expect("prepare voice");
+        (base, voice)
+    }
+
+    #[test]
+    #[ignore = "requires RUNEVOX_V8_TEST_DIR (see README)"]
+    fn v8_invalid_begin_with_flow_noise_preserves_active_session_state() {
+        let (base, voice) = load_base_and_voice(&crate::test_assets::v8_assets());
         let phones = [50_u16, 156, 25, 4];
         let opts = PlanOptions::v8_default();
         let noise = PlanNoise::from_seed(42);

@@ -460,7 +460,7 @@ fn try_lock_synth<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, N
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
@@ -635,32 +635,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires RUNEVOX_V8_TEST_DIR (see README)"]
     #[allow(clippy::too_many_lines)]
     fn v8_end_to_end_multi_voice_switch_reentrancy_and_cancellation() {
-        // Locate workspace frontend assets and optional v8 packed models (set RUNEVOX_V8_TEST_DIR
-        // or place assets under data/runevox_v8/android to exercise live synthesis).
-        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..");
-        let lex_path = workspace.join("data/runevox_v7/android/lexicon-v2.bin");
-        let g2p_path = workspace.join("data/stage2_v3/android/g2p-v2.tensors");
-        let explicit_dir = std::env::var_os("RUNEVOX_V8_TEST_DIR").map(PathBuf::from);
-        let v8_dir = explicit_dir
-            .clone()
-            .unwrap_or_else(|| workspace.join("data/runevox_v8/android"));
-        if explicit_dir.is_none() && !v8_dir.exists() {
-            return;
-        }
-        let base_path = v8_dir.join("base-en-44k.runevox");
-        let voice_a_path = v8_dir.join("voices/hifi_6097.rvvoice");
-        let voice_b_path = v8_dir.join("voices/hifi_92.rvvoice");
-        for required in [&lex_path, &g2p_path, &base_path, &voice_a_path, &voice_b_path] {
-            assert!(
-                required.is_file(),
-                "missing required v8 test asset: {}",
-                required.display()
-            );
-        }
+        let crate::test_assets::V8Assets {
+            lexicon: lex_path,
+            g2p: g2p_path,
+            base: base_path,
+            voice_a: voice_a_path,
+            voice_b: voice_b_path,
+            ..
+        } = crate::test_assets::v8_assets();
 
         let reg = EngineRegistry::new(count_v8_purge);
         let eng_a = reg

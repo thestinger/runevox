@@ -16,6 +16,10 @@ pub mod text_synth;
 pub mod v8;
 pub mod waveform_head;
 
+#[cfg(test)]
+#[path = "../../test_assets.rs"]
+mod test_assets;
+
 pub use planner::{
     ContinuityStep, MAX_FLOW_STEPS, MAX_PHONES, PhrasePlan, PlanError, PlanNoise, PlanOptions,
     RequestProsody, extract_phone_side_features,

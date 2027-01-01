@@ -90,6 +90,24 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy -p runevox-voice --features frontend --all-targets --locked -- -D warnings
 ```
 
+### Test the release models
+
+Plain `cargo test` and CI report the real-model tests as ignored. Before a
+release, run them on a Unix host with GNU `sha256sum`. Point the command at
+the Android asset directory containing `base-en-44k.runevox`, `lexicon.bin`,
+`g2p.tensors`, and all 19 `voices/*.rvvoice` packs. Relative paths start at
+the workspace root.
+
+```bash
+RUNEVOX_V8_TEST_DIR=/path/to/assets cargo +1.100.1 test \
+  -p runevox-android -p runevox-voice --features runevox-voice/frontend \
+  --lib --release --locked -- --ignored
+```
+
+The tests verify all 22 files against [the v8.5 release hashes](crates/v8-models.sha256).
+They check audio and word markers for every voice at 1×, 2×, 3× and 6×,
+plus request isolation, cancellation, voice switching and streaming parity.
+
 ### Runtime assets
 
 Binary model, voice pack, and frontend assets are not checked into git (the

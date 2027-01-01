@@ -19,5 +19,8 @@ mod pcm;
 #[cfg(any(target_os = "android", all(unix, test)))]
 #[allow(unsafe_code)]
 mod resource;
+#[cfg(all(unix, test))]
+#[path = "../../test_assets.rs"]
+mod test_assets;
 #[cfg(any(target_os = "android", all(unix, test)))]
 mod utf16;
