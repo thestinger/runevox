@@ -12,8 +12,11 @@ external Unicode table crates.
      Unicode decimal digits, preserves superscript powers (`10³` → `ten cubed`,
      `10⁻³` → `ten to the minus three`) while folding subscripts (`H₂O` → `H2O`),
      and extracts markdown `[label](url)` links with balanced parentheses.
+     A zero-width space (U+200B) separates words. Highlight ranges still
+     refer to the original text.
    - Phrase-level shout detection: distinguishes ALL-CAPS alerts
      (`WARNING: LOW BATTERY.`) from acronyms (`HTTPS`, `USB-C`, `2FA`, `APK`).
+     Network labels like `GSM/WCDMA` keep their letter names in lists.
    - Explicit semiotic parsers emit ordinary spoken words (never raw IPA),
      guaranteeing natural word spacing across joined tokens:
      - URLs (including bracketed IPv6 hosts and ports), emails, file paths, and
@@ -21,7 +24,11 @@ external Unicode table crates.
      - ISO dates/datetimes with calendar validation and timezone offsets
        (`2026-11-24`, `2026-11-24T09:42:00+01:00`; invalid dates like
        `2026-02-30` are read literally).
-     - Slash dates (`11/24/2026`), capitalized written month dates (`Nov. 24, 2026`),
+     - Slash dates with a two- or four-digit year. `03/04/2026` means March
+       fourth by default. Calling `set_slash_date_order(SlashDateOrder::DayFirst)`
+       on `EnglishFrontend` or `TextSynthesizer` selects April third instead.
+       Both orders read `11/24/2026` and `24/11/2026` as November twenty-fourth.
+     - Capitalized written month dates (`Nov. 24, 2026`),
        12h/24h times (`9:42 AM`, `3:30`, `14:00`), and phone numbers (`+1 (202) 555-0100`).
      - IPv4/IPv6 (including trailing `::` and IPv4-mapped `::ffff:1.23.4.5`),
        dotted versions (`16.0.4`, `v2.1`), currency, percentages, units, signed
@@ -42,7 +49,8 @@ external Unicode table crates.
      `lives`, `close` (including standalone/imperative controls like `Close`,
      `Please close.`, `Close app` vs `Very close!`), `use` / `uses` / `used`,
      `lead`, `wind`, `tear`, `bow`, `bass`, `wound`, `invalid`, `minute`,
-     `record`, `present`, `project`, `object`, `contract`, `produce`, `permit`,
+     `content`, `record`, `separate`, `project`, `abuse`, `present`, `object`,
+     `contract`, `produce`, `permit`,
      `refuse`, `desert`, `resume`, `number`, and function words (`a`, `the`,
      `to`).
 
@@ -67,6 +75,9 @@ external Unicode table crates.
   chunks preferring boundaries outside URLs and markdown links (falling back to
   a hard UTF-8 boundary cut when no safe boundary fits within the cap).
 - `MAX_CHUNK_BYTES = 128`, `MAX_SPOKEN_PER_CHUNK = 64`, `MAX_URL_SEGMENTS = 16`.
+- Whole currency amounts and ordinals beyond 18 significant digits use
+  digit-by-digit speech. Only the first 32 significant digits are read,
+  followed by any minor units or the ordinal suffix.
 - `MAX_G2P_CALLS_PER_WINDOW = 16` charged in deterministic forward order before
   cache lookup (1 call per eligible word up to 64 chars with G2P v2).
 - `EnglishFrontend` retains zero cross-request OOV cache state: standalone

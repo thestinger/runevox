@@ -15,10 +15,7 @@ use runevox_model::text_frontend::POS_OUTCOMES;
 use crate::{G2pError, GraphemeToPhoneme, TextFrontend, TextFrontendError};
 
 use self::disambiguate::disambiguate;
-use self::normalize::{
-    normalize_and_verbalize, normalize_and_verbalize_prestripped,
-    normalize_and_verbalize_with_link_map,
-};
+use self::normalize::normalize_window;
 pub use self::pronounce::{G2pCache, WordByteAnchor};
 use self::pronounce::{PronouncedItem, assemble_phonemes_tracked, pronounce_items};
 
@@ -31,6 +28,16 @@ const MAX_WINDOW_PHONES: usize = 8_192;
 /// Hard cap on total emitted phoneme bytes per call.
 const MAX_TOTAL_PHONES: usize = 65_536;
 
+/// How to interpret slash dates when both leading fields could be the month.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SlashDateOrder {
+    /// Read `03/04/2026` as March fourth.
+    #[default]
+    MonthFirst,
+    /// Read `03/04/2026` as April third.
+    DayFirst,
+}
+
 /// Owns all English text-frontend resources from arbitrary UTF-8 text through acoustic phone IDs.
 ///
 /// Retains no cross-request G2P cache state; callers that span multiple phrases within a single
@@ -39,6 +46,7 @@ const MAX_TOTAL_PHONES: usize = 65_536;
 pub struct EnglishFrontend {
     text: TextFrontend,
     g2p: GraphemeToPhoneme,
+    slash_date_order: SlashDateOrder,
 }
 
 impl EnglishFrontend {
@@ -52,6 +60,7 @@ impl EnglishFrontend {
             text: TextFrontend::from_lexicon_bytes(lexicon)
                 .map_err(EnglishFrontendError::from_error)?,
             g2p: GraphemeToPhoneme::from_bytes(g2p).map_err(EnglishFrontendError::from_error)?,
+            slash_date_order: SlashDateOrder::default(),
         })
     }
 
@@ -74,7 +83,16 @@ impl EnglishFrontend {
             let g2p_bytes = load_g2p().map_err(EnglishFrontendError::from_error)?;
             GraphemeToPhoneme::from_bytes(&g2p_bytes).map_err(EnglishFrontendError::from_error)?
         };
-        Ok(Self { text, g2p })
+        Ok(Self {
+            text,
+            g2p,
+            slash_date_order: SlashDateOrder::default(),
+        })
+    }
+
+    /// Sets the preference for ambiguous slash dates. Unambiguous dates keep their meaning.
+    pub const fn set_slash_date_order(&mut self, order: SlashDateOrder) {
+        self.slash_date_order = order;
     }
 
     #[cfg(test)]
@@ -271,18 +289,13 @@ impl EnglishFrontend {
             let slice = &text[window_start..end];
             offset = end;
 
-            let mut plan = if strip_links {
-                normalize_and_verbalize(slice, self.text.lexicon())
-            } else if let Some((map, base_offset)) = outer_link_map {
-                normalize_and_verbalize_with_link_map(
-                    slice,
-                    self.text.lexicon(),
-                    map,
-                    base_offset + window_start,
-                )
-            } else {
-                normalize_and_verbalize_prestripped(slice, self.text.lexicon())
-            };
+            let mut plan = normalize_window(
+                slice,
+                self.text.lexicon(),
+                self.slash_date_order,
+                strip_links,
+                outer_link_map.map(|(map, base)| (map, base + window_start)),
+            );
             hit_limit |= plan.hit_limit;
             if plan.items.is_empty() {
                 continue;
@@ -355,6 +368,7 @@ fn next_window_end(text: &str, start: usize) -> usize {
     // links (never split mid-URL on a domain dot or inside `[label](url)`).
     let mut best_sent: Option<usize> = None;
     let mut best_ws: Option<usize> = None;
+    let is_space = |ch: char| ch.is_whitespace() || ch == '\u{200B}';
     let mut link_protected_until = 0_usize;
     for (idx, ch) in window.char_indices() {
         let next_idx = idx + ch.len_utf8();
@@ -367,7 +381,7 @@ fn next_window_end(text: &str, start: usize) -> usize {
         if idx < link_protected_until {
             continue;
         }
-        if idx > 0 && ch.is_whitespace() {
+        if idx > 0 && is_space(ch) {
             best_ws = Some(next_idx);
         }
         if idx <= MAX_WINDOW_BYTES / 4 {
@@ -378,7 +392,7 @@ fn next_window_end(text: &str, start: usize) -> usize {
                 && text[start + next_idx..]
                     .chars()
                     .next()
-                    .is_some_and(char::is_whitespace))
+                    .is_some_and(is_space))
         {
             best_sent = Some(next_idx);
         }
@@ -609,7 +623,7 @@ mod tests {
     use super::normalize::normalize_and_verbalize;
     use super::pronounce::{G2pCache, assemble_phonemes, is_valid_phone_char, pronounce_items};
     use super::tables::owned_ipa;
-    use super::{EnglishFrontend, MAX_INPUT_BYTES, MAX_TOTAL_PHONES};
+    use super::{EnglishFrontend, MAX_INPUT_BYTES, MAX_TOTAL_PHONES, SlashDateOrder};
     use crate::g2p::GraphemeToPhoneme;
     use crate::g2p::tests::{v2_blank_fixture, v2_fixture};
 
@@ -643,6 +657,10 @@ mod tests {
             ("Y", "wˈI"),
             ("Z", "zˈi"),
             ("November", "nOvˈɛmbəɹ"),
+            ("got", "ɡɑt"),
+            ("us", "ʌs"),
+            ("it", "ɪt"),
+            ("mac", "mˈæk"),
             ("and", "ænd"),
             ("at", "æt"),
             ("battery", "bˈæɾəɹi"),
@@ -737,6 +755,94 @@ mod tests {
         let lex = minimal_lexicon();
         let plan = normalize_and_verbalize(text, &lex);
         plan.items.into_iter().map(|it| it.text).collect()
+    }
+
+    #[test]
+    fn slash_date_order_only_resolves_ambiguous_months_and_days() {
+        use SlashDateOrder::{DayFirst, MonthFirst};
+
+        let lex = minimal_lexicon();
+        let words = |text: &str, order| {
+            super::normalize_window(text, &lex, order, true, None)
+                .items
+                .into_iter()
+                .map(|item| item.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            words("3/4/26.", MonthFirst),
+            ["March", "fourth", ",", "twenty", "six", "."]
+        );
+        assert_eq!(
+            words("3/4/26.", DayFirst),
+            ["April", "third", ",", "twenty", "six", "."]
+        );
+
+        for order in [MonthFirst, DayFirst] {
+            for (date, iso) in [
+                ("24/11/2026", "2026-11-24"),
+                ("11/24/2026", "2026-11-24"),
+                ("2/29/2024", "2024-02-29"),
+                ("29/2/2000", "2000-02-29"),
+            ] {
+                assert_eq!(words(date, order), verbalized_words(iso), "{date}");
+            }
+            for literal in [
+                "29/02/1900",
+                "02/29/23",
+                "31/04/2026",
+                "0/4/26",
+                "13/14/26",
+                "3//26",
+                "3/4/6",
+                "3/4/2026/5",
+                "2026/03/04",
+            ] {
+                assert!(
+                    words(literal, order).iter().any(|w| w == "slash"),
+                    "{literal}"
+                );
+            }
+        }
+        for fixed in [
+            "2026-03-04T09:42:00+05:30",
+            "2026-04-03",
+            "1/2",
+            "/03/04/2026",
+        ] {
+            assert_eq!(words(fixed, DayFirst), words(fixed, MonthFirst), "{fixed}");
+        }
+    }
+
+    #[test]
+    fn slash_dates_preserve_original_markdown_ranges() -> Result<(), super::EnglishFrontendError> {
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())?;
+        let original = "📅 [03/04/2026](https://example.org)";
+        let (stripped, map) = crate::strip_markdown_links_mapped(original);
+        let offset = "📅 ".len();
+        let date = &stripped[offset..];
+        let march = fe.phonemize("2026-03-04")?;
+        let april = fe.phonemize("2026-04-03")?;
+        assert_ne!(march, april);
+        assert_eq!(fe.phonemize(date)?, march);
+        for (order, expected) in [
+            (SlashDateOrder::DayFirst, april),
+            (SlashDateOrder::MonthFirst, march),
+        ] {
+            fe.set_slash_date_order(order);
+            assert_eq!(fe.phonemize(date)?, expected);
+            let aligned = fe.phonemize_checked_aligned_prestripped_with_cache(
+                date,
+                &mut G2pCache::new(),
+                Some((&map, offset)),
+            )?;
+            assert_eq!(aligned.phonemes, expected);
+            assert_eq!(aligned.anchors.len(), 1);
+            let anchor = &aligned.anchors[0];
+            assert_eq!(&original[anchor.byte_start..anchor.byte_end], date);
+        }
+        Ok(())
     }
 
     #[test]
@@ -992,6 +1098,152 @@ mod tests {
             capped_reconstructed.push_str(t.whitespace());
         }
         assert_eq!(capped_reconstructed, capped_trace.phonemes());
+    }
+
+    #[test]
+    fn zero_width_space_separates_words_and_preserves_source_ranges() {
+        assert_eq!(verbalized_words("\u{200B} \u{200B}"), Vec::<String>::new());
+        assert_eq!(verbalized_words("\u{200B}Turn left"), ["Turn", "left"]);
+        assert_eq!(
+            verbalized_words("We are now\u{200B}here."),
+            ["We", "are", "now", "here", "."]
+        );
+        assert_eq!(verbalized_words("now\u{200C}here"), ["nowhere"]);
+
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())
+            .expect("load fixture");
+        let input = "\u{200B}one\u{200B}two [help](url)\u{200B}[battery](url)";
+        let (stripped, map) = crate::strip_markdown_links_mapped(input);
+        let aligned = fe
+            .phonemize_checked_aligned_prestripped_with_cache(
+                &stripped,
+                &mut G2pCache::new(),
+                Some((&map, 0)),
+            )
+            .expect("aligned words");
+        assert_eq!(
+            aligned
+                .anchors
+                .iter()
+                .map(|a| &input[a.byte_start..a.byte_end])
+                .collect::<Vec<_>>(),
+            ["one", "two", "help", "battery"]
+        );
+        assert_eq!(
+            aligned.phonemes,
+            fe.phonemize("one two help battery").unwrap()
+        );
+
+        // The 2 KiB window would cut through the link without a break at U+200B.
+        let pad = "one\u{200B}".repeat(341);
+        let trace = fe
+            .phonemize_with_token_trace(&format!("{pad}[battery](https://example.org)"))
+            .expect("windowed trace");
+        assert_eq!(trace.tokens().len(), 342);
+        assert_eq!(trace.tokens().last().unwrap().text(), "battery");
+    }
+
+    #[test]
+    fn currency_keeps_large_amounts_and_minor_units() {
+        for digits in ["9223372036854775808", "18446744073709551616"] {
+            let mut expected = verbalized_words(digits);
+            assert_eq!(expected.len(), digits.len());
+            expected.extend(["dollars", "and", "one", "cent"].map(String::from));
+            assert_eq!(verbalized_words(&format!("${digits}.01")), expected);
+            expected.insert(0, "minus".into());
+            assert_eq!(verbalized_words(&format!("$-{digits}.01")), expected);
+        }
+        let mut capped = vec!["nine"; 32];
+        capped.extend(["dollars", "and", "one", "cent"]);
+        assert_eq!(verbalized_words(&format!("${}.01", "9".repeat(40))), capped);
+        assert_eq!(verbalized_words("$0000000000000000001"), ["one", "dollar"]);
+        assert_eq!(
+            verbalized_words("$0001.05"),
+            ["one", "dollar", "and", "five", "cents"]
+        );
+        assert_eq!(verbalized_words("$0.00"), ["zero", "dollars"]);
+        assert_eq!(verbalized_words("$.01"), ["one", "cent"]);
+        assert_eq!(
+            verbalized_words("$1.5"),
+            ["one", "dollar", "and", "fifty", "cents"]
+        );
+        assert_eq!(verbalized_words("¥1.2"), ["one", "point", "two", "yen"]);
+    }
+
+    #[test]
+    fn grouped_ordinals_validate_suffixes_and_spell_large_values() {
+        assert_eq!(
+            verbalized_words("Take NE 1,000th St East"),
+            ["Take", "northeast", "one", "thousandth", "street", "East"]
+        );
+        assert_eq!(verbalized_words("0000000000000000001st"), ["first"]);
+        assert_eq!(verbalized_words("1,012TH"), ["one", "thousand", "twelfth"]);
+        assert_eq!(
+            verbalized_words("1,023rd"),
+            ["one", "thousand", "twenty", "third"]
+        );
+        for malformed in ["1,01st", "1,011st", "1,012nd", "1,013rd"] {
+            assert!(verbalized_words(malformed).iter().any(|w| w == ","));
+        }
+        for (input, digits, suffix) in [
+            ("1,000,000,000,000,000,001st", "1000000000000000001", "st"),
+            ("18446744073709551616th", "18446744073709551616", "th"),
+        ] {
+            let mut expected = verbalized_words(digits);
+            expected.push(suffix.into());
+            assert_eq!(verbalized_words(input), expected);
+        }
+        let mut capped = vec!["nine"; 32];
+        capped.push("th");
+        assert_eq!(verbalized_words(&format!("{}th", "9".repeat(40))), capped);
+    }
+
+    #[test]
+    fn distinguishes_it_departments_from_shouted_pronouns_and_mac_addresses() {
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())
+            .expect("load fixture");
+        let letters = super::pronounce::spell_letters("IT", &lex);
+        assert!(fe.phonemize("IT admin").unwrap().starts_with(&letters));
+        assert!(fe.phonemize("IT department").unwrap().starts_with(&letters));
+        assert!(fe.phonemize("Contact IT").unwrap().ends_with(&letters));
+        assert_eq!(fe.phonemize("GOT IT!").unwrap(), "ɡɑt ɪt!");
+        assert_eq!(fe.phonemize("GOT IT.").unwrap(), "ɡɑt ɪt.");
+        assert!(fe.phonemize("IT was dusk.").unwrap().starts_with("ɪt "));
+        for sentence in ["Turn IT on", "WILL IT HELP?", "DOES IT SUPPORT ANDROID?"] {
+            assert!(fe.phonemize(sentence).unwrap().contains(" ɪt "), "{sentence}");
+        }
+        let us = super::pronounce::spell_letters("US", &lex);
+        assert!(fe.phonemize("Use a US SIM.").unwrap().contains(&us));
+        assert!(fe.phonemize("MAC address").unwrap().starts_with("mˈæk "));
+    }
+
+    #[test]
+    fn spells_mobile_initialisms_alone_and_in_network_lists() {
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())
+            .expect("load fixture");
+        for label in [
+            "WCDMA",
+            "TDSCDMA",
+            "HSDPA",
+            "HSUPA",
+            "HSPAP",
+            "ICCID",
+            "MSISDN",
+            "AVRCP",
+            "EvDo",
+            "GSM/WCDMA",
+            "LTE/TDSCDMA/CDMA/EvDo/GSM/WCDMA",
+        ] {
+            let expected = label
+                .split('/')
+                .map(|s| super::pronounce::spell_letters(s, &lex))
+                .collect::<Vec<_>>()
+                .join(" slˈæʃ ");
+            assert_eq!(fe.phonemize(label).unwrap(), expected, "{label}");
+        }
     }
 
     #[test]

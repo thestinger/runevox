@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "frontend")]
 use runevox_runtime::{
     EnglishFrontend, G2pCache, MAX_CONTINUATION_PHRASE_UTF16, MAX_FIRST_PHRASE_UTF16,
-    MarkdownLinkMap, PhoneTokenizer, PhraseBoundary, PhraseSpan, SonicProcessor, WordByteAnchor,
-    sentence_spans, strip_markdown_links_mapped, take_next_phrase_piece,
+    MarkdownLinkMap, PhoneTokenizer, PhraseBoundary, PhraseSpan, SlashDateOrder, SonicProcessor,
+    WordByteAnchor, sentence_spans, strip_markdown_links_mapped, take_next_phrase_piece,
 };
 
 #[cfg(feature = "frontend")]
@@ -228,6 +228,11 @@ impl<S: StreamingSession> TextSynthesizer<S> {
     #[must_use]
     pub const fn timing(&self) -> StreamTiming {
         self.timing
+    }
+
+    /// Sets the frontend's preference for ambiguous slash dates (month first by default).
+    pub const fn set_slash_date_order(&mut self, order: SlashDateOrder) {
+        self.frontend.set_slash_date_order(order);
     }
 
     /// Phonemizes one phrase into native 179-symbol phone IDs using a request-local `G2pCache`.

@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use runevox_model::text_frontend::PackedLexicon;
 
+use super::SlashDateOrder;
 use super::chars::{
     MAX_COMBINING_PER_BASE, emoji_name, fold_fullwidth, fold_latin_to_ascii, greek_letter_name,
     is_combining_mark, is_emoji_base, is_greek_letter, is_greek_prose_combining_mark,
@@ -28,6 +29,8 @@ pub(crate) const MAX_SPOKEN_PER_CHUNK: usize = 64;
 pub(crate) const MAX_CHUNK_BYTES: usize = 128;
 /// Hard cap on URL/path segments verbalized per token.
 pub(crate) const MAX_URL_SEGMENTS: usize = 16;
+/// Largest integer length covered by the English number scales (through quadrillions).
+const MAX_NUMBER_DIGITS: usize = 18;
 
 /// One whitespace-delimited source chunk retained for token-trace and range attribution.
 #[derive(Clone, Debug)]
@@ -45,33 +48,17 @@ pub(crate) struct NormalizedPlan {
     pub(crate) hit_limit: bool,
 }
 
-/// Runs Stage 1 over one bounded window of input text.
-pub(crate) fn normalize_and_verbalize(text: &str, lexicon: &PackedLexicon) -> NormalizedPlan {
-    normalize_and_verbalize_inner(text, lexicon, true, None)
+#[cfg(test)]
+pub(super) fn normalize_and_verbalize(text: &str, lexicon: &PackedLexicon) -> NormalizedPlan {
+    normalize_window(text, lexicon, SlashDateOrder::default(), true, None)
 }
 
-/// Runs Stage 1 over one bounded window whose markdown links have already been stripped once.
-pub(crate) fn normalize_and_verbalize_prestripped(
+/// Runs Stage 1 over one bounded window, optionally projecting prestripped text through
+/// the caller's Markdown link map at the window's starting byte offset.
+pub(super) fn normalize_window(
     text: &str,
     lexicon: &PackedLexicon,
-) -> NormalizedPlan {
-    normalize_and_verbalize_inner(text, lexicon, false, None)
-}
-
-/// Runs Stage 1 over one prestripped window while projecting every scalar's source span directly
-/// through an outer [`crate::phrase_split::MarkdownLinkMap`] starting at `base_offset`.
-pub(crate) fn normalize_and_verbalize_with_link_map(
-    text: &str,
-    lexicon: &PackedLexicon,
-    link_map: &crate::phrase_split::MarkdownLinkMap,
-    base_offset: usize,
-) -> NormalizedPlan {
-    normalize_and_verbalize_inner(text, lexicon, false, Some((link_map, base_offset)))
-}
-
-fn normalize_and_verbalize_inner(
-    text: &str,
-    lexicon: &PackedLexicon,
+    slash_date_order: SlashDateOrder,
     strip_links: bool,
     outer_link_map: Option<(&crate::phrase_split::MarkdownLinkMap, usize)>,
 ) -> NormalizedPlan {
@@ -83,6 +70,7 @@ fn normalize_and_verbalize_inner(
     let mut ctx = EmitCtx {
         items: Vec::with_capacity(chunks.len() * 2),
         lexicon,
+        slash_date_order,
         next_compound_id: 1,
         hit_limit: false,
         chunk_skipped_greek: false,
@@ -141,6 +129,7 @@ fn normalize_and_verbalize_inner(
 struct EmitCtx<'a> {
     items: Vec<SpokenItem>,
     lexicon: &'a PackedLexicon,
+    slash_date_order: SlashDateOrder,
     next_compound_id: u32,
     hit_limit: bool,
     chunk_skipped_greek: bool,
@@ -394,7 +383,7 @@ fn preprocess_unicode_and_links_mapped(
                 push_ch(&mut out, &mut char_spans, &mut last_non_ws_idx, '-', span);
             }
             '…' => push_str(&mut out, &mut char_spans, &mut last_non_ws_idx, "...", span),
-            '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => {
+            '\u{00A0}' | '\u{2000}'..='\u{200B}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => {
                 push_ch(&mut out, &mut char_spans, &mut last_non_ws_idx, ' ', span);
             }
             _ => {
@@ -484,7 +473,7 @@ fn compute_phrase_shout_flags(chunks: &[SourceChunk]) -> Vec<bool> {
         while end < chunks.len() {
             let t = chunks[end].text.as_str();
             end += 1;
-            if t.ends_with(['.', '!', '?', ';']) {
+            if t == "•" || t.ends_with(['.', '!', '?', ';']) {
                 break;
             }
         }
@@ -681,6 +670,16 @@ fn verbalize_at_inner(
     following_chunk: Option<&str>,
 ) -> usize {
     let raw = chunks[idx].text.as_str();
+
+    // Separate list items without a leading pause or speaking a masked field.
+    if raw == "•" {
+        if next_chunk.is_some()
+            && ctx.items.last().is_some_and(|item| !matches!(item.mode, PronounceMode::Prosody(_)))
+        {
+            ctx.push_prosody('—', idx);
+        }
+        return 1;
+    }
 
     // Standalone prose dash (`-`, `--`, `—`, `–`)
     if raw == "-" || raw == "—" || raw == "–" || (raw.len() >= 2 && raw.bytes().all(|b| b == b'-'))
@@ -1030,7 +1029,23 @@ fn verbalize_at_inner(
             .all(|b| b.is_ascii_alphabetic() || b == b'\'')
         && core_no_dot.bytes().any(|b| b.is_ascii_alphabetic())
     {
-        verbalize_alpha_word(ctx, core_no_dot, shout, idx, core_spans);
+        // An emphatic pronoun ("turn IT on") is much more common in prose
+        // than the initialism. Require an organizational or technology cue.
+        if core_no_dot == "IT"
+            && !prev_lower.is_some_and(super::disambiguate::is_modal_or_do)
+            && (matches!(prev_lower, Some("your" | "our" | "my" | "the" | "contact" | "ask"))
+                || (!had_dot && trail.is_empty() && next_chunk.is_some_and(|chunk| {
+                    let word = strip_wrappers(chunk).1.trim_end_matches('.');
+                    matches!(word.to_ascii_lowercase().as_str(),
+                        "admin" | "admins" | "administrator" | "administrators" | "department"
+                        | "team" | "support" | "policy" | "help" | "services" | "systems"
+                        | "staff" | "manager" | "security" | "infrastructure")
+                })))
+        {
+            ctx.push_spell(core_no_dot, idx, false);
+        } else {
+            verbalize_alpha_word(ctx, core_no_dot, shout, idx, core_spans);
+        }
         if had_dot {
             ctx.push_prosody('.', idx);
         }
@@ -1472,13 +1487,12 @@ fn verbalize_label(ctx: &mut EmitCtx<'_>, label: &str, src_idx: usize) {
         ctx.push_spell(label.to_ascii_uppercase(), src_idx, false);
         return;
     }
-    if label.len() >= 2
-        && label.len() <= 4
-        && label.bytes().all(|b| b.is_ascii_uppercase())
-        && (is_spelled_acronym(label)
-            || (!is_word_acronym(label)
-                && !is_short_english_word(label)
-                && !ctx.lexicon.contains_key(&lower)))
+    if is_spelled_acronym(label)
+        || ((2..=4).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_uppercase())
+            && !is_word_acronym(label)
+            && !is_short_english_word(label)
+            && !ctx.lexicon.contains_key(&lower))
     {
         ctx.push_spell(label, src_idx, false);
         return;
@@ -1741,12 +1755,13 @@ fn try_verbalize_slash_date(ctx: &mut EmitCtx<'_>, text: &str, src_idx: usize) -
     let Ok(y_raw) = parts[2].parse::<u32>() else {
         return false;
     };
-    let (month, day) = if (1..=12).contains(&first) && (1..=31).contains(&second) {
-        (first, second)
-    } else if first > 12 && (1..=12).contains(&second) {
+    // A field above 12 can only be the day. The calendar check below rejects impossible dates.
+    let day_first =
+        first > 12 || (second <= 12 && ctx.slash_date_order == SlashDateOrder::DayFirst);
+    let (month, day) = if day_first {
         (second, first)
     } else {
-        return false;
+        (first, second)
     };
     let check_year = if parts[2].len() == 4 {
         y_raw
@@ -2579,53 +2594,38 @@ fn try_verbalize_currency(
     }
 
     let cleaned = num_str.replace(',', "");
-    if let Some((whole, frac)) = cleaned.split_once('.') {
-        if !min_p.is_empty() && (frac.len() == 1 || frac.len() == 2) {
-            let whole_val: u64 = if whole.is_empty() {
-                0
-            } else {
-                whole.parse().ok()?
-            };
-            let frac_val: u64 = if frac.len() == 1 {
-                frac.parse::<u64>().ok()? * 10
-            } else {
-                frac.parse::<u64>().ok()?
-            };
-            if whole_val > 0 || frac_val == 0 {
-                if let Some(w) = number_to_words(&whole_val.to_string(), NumberStyle::Cardinal) {
-                    ctx.push_words_phrase(&w, src_idx, TAG_NUM);
-                }
-                ctx.push_word(
-                    if whole_val == 1 { maj_s } else { maj_p },
-                    src_idx,
-                    JoinMode::Space,
-                );
-            }
-            if frac_val > 0 {
-                if whole_val > 0 {
-                    ctx.push_word("and", src_idx, JoinMode::Space);
-                }
-                if let Some(f) = number_to_words(&frac_val.to_string(), NumberStyle::Cardinal) {
-                    ctx.push_words_phrase(&f, src_idx, TAG_NUM);
-                }
-                ctx.push_word(
-                    if frac_val == 1 { min_s } else { min_p },
-                    src_idx,
-                    JoinMode::Space,
-                );
-            }
-        } else {
-            verbalize_number_or_decimal(ctx, &cleaned, src_idx);
-            ctx.push_word(maj_p, src_idx, JoinMode::Space);
-        }
+    let (whole, frac) = cleaned.split_once('.').unwrap_or((&cleaned, ""));
+    if !frac.is_empty() && (min_p.is_empty() || frac.len() > 2) {
+        verbalize_number_or_decimal(ctx, &cleaned, src_idx);
+        ctx.push_word(maj_p, src_idx, JoinMode::Space);
     } else {
-        let val = cleaned.parse::<u64>().ok();
-        verbalize_cardinal_digits(ctx, &cleaned, false, src_idx);
-        ctx.push_word(
-            if val == Some(1) { maj_s } else { maj_p },
-            src_idx,
-            JoinMode::Space,
-        );
+        // Only the fractional part is bounded to two digits. Keep the whole amount
+        // as digits so even values beyond u64 use the normal digit-by-digit fallback.
+        let whole = canonical_digits(whole);
+        let minor = match frac.len() {
+            0 => 0,
+            1 => frac.parse::<u8>().ok()? * 10,
+            _ => frac.parse::<u8>().ok()?,
+        };
+        if whole != "0" || minor == 0 {
+            verbalize_cardinal_digits(ctx, whole, false, src_idx);
+            ctx.push_word(
+                if whole == "1" { maj_s } else { maj_p },
+                src_idx,
+                JoinMode::Space,
+            );
+        }
+        if minor > 0 {
+            if whole != "0" {
+                ctx.push_word("and", src_idx, JoinMode::Space);
+            }
+            verbalize_cardinal_digits(ctx, &minor.to_string(), false, src_idx);
+            ctx.push_word(
+                if minor == 1 { min_s } else { min_p },
+                src_idx,
+                JoinMode::Space,
+            );
+        }
     }
 
     if had_dot {
@@ -3207,22 +3207,23 @@ fn try_verbalize_number(
     next_chunk: Option<&str>,
     src_idx: usize,
 ) -> bool {
-    // Ordinals (`1st`, `2nd`, `3rd`, `4th`, `21st`)
-    let lower = core.to_ascii_lowercase();
-    for suf in ["st", "nd", "rd", "th"] {
-        if let Some(digits) = lower.strip_suffix(suf)
-            && !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(val) = digits.parse::<u64>()
-            && ordinal_suffix_matches(val, suf)
+    // Ordinals (`1st`, `21st`, `1,000th`)
+    if let Some((raw, suffix)) = ordinal_parts(core) {
+        let cleaned = raw.replace(',', "");
+        let digits = canonical_digits(&cleaned);
+        if digits.len() <= MAX_NUMBER_DIGITS
             && let Some(ord) = number_to_words(digits, NumberStyle::Ordinal)
         {
             ctx.push_words_phrase(&ord, src_idx, TAG_NUM);
-            return true;
+        } else {
+            verbalize_digits_individually(ctx, digits, src_idx);
+            ctx.push_spell(suffix, src_idx, false);
         }
+        return true;
     }
 
     // Decades (`1990s`, `'90s`, `90s`)
+    let lower = core.to_ascii_lowercase();
     if let Some(stem) = lower.strip_suffix('s') {
         let stem_clean = stem.strip_prefix('\'').unwrap_or(stem);
         if (stem_clean.len() == 4 || stem_clean.len() == 2)
@@ -3351,19 +3352,32 @@ fn next_chunk_is_count_noun(next_chunk: Option<&str>) -> bool {
     )
 }
 
-fn ordinal_suffix_matches(val: u64, suf: &str) -> bool {
-    let mod100 = val % 100;
-    let expected = if (11..=13).contains(&mod100) {
-        "th"
-    } else {
-        match val % 10 {
-            1 => "st",
-            2 => "nd",
-            3 => "rd",
-            _ => "th",
-        }
+fn ordinal_parts(s: &str) -> Option<(&str, &'static str)> {
+    if !s.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let (digits, suffix) = s.split_at_checked(s.len().checked_sub(2)?)?;
+    if !is_valid_unsigned_integer_str(digits) {
+        return None;
+    }
+    // Once grouping is validated, the last two digits are always contiguous.
+    let expected = match digits.as_bytes() {
+        [.., b'1', _] => "th",
+        [.., b'1'] => "st",
+        [.., b'2'] => "nd",
+        [.., b'3'] => "rd",
+        _ => "th",
     };
-    expected == suf
+    suffix
+        .eq_ignore_ascii_case(expected)
+        .then_some((digits, expected))
+}
+
+fn canonical_digits(digits: &str) -> &str {
+    match digits.trim_start_matches('0') {
+        "" => "0",
+        significant => significant,
+    }
 }
 
 fn pluralize_decade_words(words: &str) -> String {
@@ -3391,19 +3405,18 @@ fn is_valid_number_str(s: &str) -> bool {
     if int_part.is_empty() {
         return frac_part.is_some();
     }
-    if int_part.contains(',') {
-        let groups: Vec<&str> = int_part.split(',').collect();
-        if groups[0].is_empty()
-            || groups[0].len() > 3
-            || !groups[0].bytes().all(|b| b.is_ascii_digit())
-        {
-            return false;
-        }
-        groups[1..]
-            .iter()
-            .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+    is_valid_unsigned_integer_str(int_part)
+}
+
+fn is_valid_unsigned_integer_str(s: &str) -> bool {
+    if let Some((first, rest)) = s.split_once(',') {
+        (1..=3).contains(&first.len())
+            && first.bytes().all(|b| b.is_ascii_digit())
+            && rest
+                .split(',')
+                .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
     } else {
-        int_part.bytes().all(|b| b.is_ascii_digit())
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
     }
 }
 
@@ -3437,7 +3450,7 @@ fn verbalize_cardinal_digits(ctx: &mut EmitCtx<'_>, digits: &str, negative: bool
     if negative {
         ctx.push_word("minus", src_idx, JoinMode::Space);
     }
-    if digits.len() <= 18
+    if digits.len() <= MAX_NUMBER_DIGITS
         && let Some(words) = number_to_words(digits, NumberStyle::Cardinal)
     {
         ctx.push_words_phrase(&words, src_idx, TAG_NUM);
@@ -3493,18 +3506,10 @@ fn next_starts_with_street_number(next_chunk: Option<&str>) -> bool {
     if core.is_empty() || !core.as_bytes()[0].is_ascii_digit() {
         return false;
     }
-    // Accept street ordinals (`42nd`, `5th`, `1st`) or 1-4 digit street numbers (`1200`),
+    // Accept street ordinals (`42nd`, `1,000th`) or 1-4 digit street numbers (`1200`),
     // rejecting 5-digit US ZIP codes (`Omaha, NE 68102`).
-    let lower = core.to_ascii_lowercase();
-    for suf in ["st", "nd", "rd", "th"] {
-        if let Some(d) = lower.strip_suffix(suf)
-            && !d.is_empty()
-            && d.bytes().all(|b| b.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    (1..=4).contains(&core.len()) && core.bytes().all(|b| b.is_ascii_digit())
+    ordinal_parts(core).is_some()
+        || ((1..=4).contains(&core.len()) && core.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn next_is_unit_designator(next_chunk: Option<&str>, allow_single_letter: bool) -> bool {
@@ -3519,19 +3524,6 @@ fn next_is_unit_designator(next_chunk: Option<&str>, allow_single_letter: bool) 
                     && nc != "I"
                     && nc != "A"))
     })
-}
-
-fn is_ordinal_like(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    for suf in ["st", "nd", "rd", "th"] {
-        if let Some(d) = lower.strip_suffix(suf)
-            && !d.is_empty()
-            && d.bytes().all(|b| b.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    false
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3579,7 +3571,7 @@ fn try_verbalize_abbreviation_or_initial(
         starts_with_upper_alpha(nxt)
             && !matches!(nc, "N" | "S" | "E" | "W" | "NE" | "NW" | "SE" | "SW")
     });
-    let prev_is_street_prefix = prev_lower.is_some_and(is_ordinal_like)
+    let prev_is_street_prefix = prev_lower.and_then(ordinal_parts).is_some()
         || (src_idx >= 2
             && starts_with_upper_alpha(&chunks[src_idx - 1].text)
             && {

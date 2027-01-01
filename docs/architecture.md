@@ -148,8 +148,11 @@ UTF-8 text
     `nativeUnloadVoice(handle, voiceToken: jlong) -> jboolean` — dynamically
     loads (verifying `voice.base_fingerprint`) and unloads additional `.rvvoice`
     packs against the shared frozen base.
-  - `nativeSynthesizeV8(handle, voiceToken, textUtf16, speed, pitch, pcmBuf, markerBuf, sink) -> jlong`
-    — decodes exact Java UTF-16 code units with a byte→UTF-16 lookup table,
+  - `nativeSynthesize(handle, voiceToken, textUtf16, speed, pitch, dayFirst: jboolean, pcmBuf, markerBuf, sink) -> jlong`
+    — SpeechServices supplies the numeric date order for its Android context on
+    each request, independently of the selected voice. Only ambiguous dates such
+    as `03/04/2026` depend on it. The engine decodes exact Java UTF-16
+    code units with a byte→UTF-16 lookup table,
     copies `44.1 kHz` PCM16 LE chunks into `pcmBuf` and batched
     `(frame, startUtf16, endUtf16)` word markers into `markerBuf`, and invokes
     `sink.onChunk(pcmByteCount: jint, markerCount: jint) -> jboolean` (returning

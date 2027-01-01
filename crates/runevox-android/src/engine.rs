@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 use runevox_voice::v8::{BaseModelV8, PreparedVoiceV8};
-use runevox_voice::{ChunkSchedule, PlanOptions, StreamTiming, VoiceSynthesizerV8};
+use runevox_voice::{ChunkSchedule, PlanOptions, SlashDateOrder, StreamTiming, VoiceSynthesizerV8};
 
 use crate::chunker::{ChunkSink, stream_audio_chunk};
 use crate::error::NativeError;
@@ -98,8 +98,8 @@ impl Drop for BackendPermit {
     }
 }
 
-/// RAII guard restoring the pinned default voice on exit from `synthesize_v8` so an idle
-/// synthesizer never keeps an unloaded dynamic voice's weights alive.
+/// Restores the pinned voice and date order on every exit from `synthesize_v8` so an idle
+/// synthesizer retains neither a request's date order nor a dynamic voice's weights.
 struct DefaultVoiceGuard<'a> {
     synth: MutexGuard<'a, VoiceSynthesizerV8>,
     default_voice: &'a Arc<PreparedVoiceV8>,
@@ -107,6 +107,7 @@ struct DefaultVoiceGuard<'a> {
 
 impl Drop for DefaultVoiceGuard<'_> {
     fn drop(&mut self) {
+        self.synth.set_slash_date_order(SlashDateOrder::default());
         let _ = self.synth.set_voice(Arc::clone(self.default_voice));
     }
 }
@@ -144,6 +145,8 @@ pub(crate) struct SynthRequest<'a> {
     pub(crate) speed: f32,
     /// Requested pitch multiplier (must be finite and positive).
     pub(crate) pitch: f32,
+    /// Caller preference for ambiguous numeric slash dates.
+    pub(crate) slash_date_order: SlashDateOrder,
     /// Caller PCM16 byte buffer capacity (must be `>= 2`; rounded down to an even byte count).
     pub(crate) pcm_capacity_bytes: usize,
     /// Caller marker `IntArray` capacity in `i32` elements (`3` ints per word marker).
@@ -334,6 +337,9 @@ impl EngineRegistry {
             .synth
             .set_voice(selected_voice)
             .map_err(|e| NativeError::new(e.to_string()))?;
+        synth_guard
+            .synth
+            .set_slash_date_order(request.slash_date_order);
 
         let mut pcm_scratch = Vec::new();
         let mut triples = Vec::with_capacity(64 * 3);
@@ -510,6 +516,7 @@ mod tests {
                 text_utf16: &ok_text,
                 speed,
                 pitch,
+                slash_date_order: SlashDateOrder::default(),
                 pcm_capacity_bytes: cap,
                 max_marker_ints: 12,
             };
@@ -531,6 +538,7 @@ mod tests {
             text_utf16: &huge,
             speed: 1.0,
             pitch: 1.0,
+            slash_date_order: SlashDateOrder::default(),
             pcm_capacity_bytes: 16,
             max_marker_ints: 12,
         };
@@ -670,6 +678,7 @@ mod tests {
             text_utf16: &text_u16,
             speed: 1.0,
             pitch: 1.0,
+            slash_date_order: SlashDateOrder::default(),
             pcm_capacity_bytes: 8192,
             max_marker_ints: 64 * 3,
         };
@@ -729,6 +738,31 @@ mod tests {
         assert_eq!(frames_a2, frames_a1);
         assert_eq!(sink_a2.pcm, sink_a1.pcm);
         assert_eq!(sink_a2.triples, sink_a1.triples);
+
+        // Keep the voice, text and seed fixed while switching date order on the same engine.
+        let date: Vec<u16> = "📅 [03/04/2026](https://example.org)"
+            .encode_utf16()
+            .collect();
+        let render_date = |slash_date_order| {
+            let date_req = SynthRequest {
+                text_utf16: &date,
+                slash_date_order,
+                ..req
+            };
+            let mut sink = CollectSink {
+                pcm: Vec::new(),
+                triples: Vec::new(),
+                stop_after_bytes: None,
+            };
+            reg.synthesize_v8(eng_a, 0, &date_req, &mut sink)
+                .expect("synthesize localized date");
+            let (markers, _) = sink.triples.as_chunks::<3>();
+            assert!(markers.iter().any(|m| m[1..] == [4, 14]));
+            sink.pcm
+        };
+        let march = render_date(SlashDateOrder::MonthFirst);
+        assert_ne!(march, render_date(SlashDateOrder::DayFirst));
+        assert_eq!(march, render_date(SlashDateOrder::MonthFirst));
 
         // Reentrant synthesis from inside sink must return an error instead of deadlocking.
         let mut re_sink = ReentrantSink {

@@ -18,11 +18,11 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
   Uses custom ARM64 NEON / `i8mm` / `dotprod` `W8A8` kernels (`smmla`/`sdot`,
   NEON 512-pt/256-pt complex FFTs for 1024-pt/512-pt real FFTs, NEON 1D/2D
   depthwise convs, zero external BLAS/ONNX Runtime dependencies).
-- **1.14 MiB stripped 16 KB-aligned native library** — the complete ARM64
+- **1.16 MiB stripped 16 KB-aligned native library** — the complete ARM64
   Android shared library (`librunevox_android.so`: English TTS frontend +
   arbitrary-length G2P v2 + RuneVox v8 multi-voice runtime + Sonic residual
-  pitch/rate processor + JNI bridge) strips to **1.14 MiB**
-  (`1,194,528` bytes) with zero external ML or BLAS dependencies.
+  pitch/rate processor + JNI bridge) strips to **1.16 MiB**
+  (`1,213,328` bytes) with zero external ML or BLAS dependencies.
 - **Compact `W8A8` frozen base + 29.5 KiB plug-in voice packs** — eliminates
   the separate vocoder entirely:
   - `base-en-44k.runevox`: **5.20 MiB** (`5,449,024` bytes, 53 per-row
@@ -37,7 +37,8 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
     arbitrary-length 2–64-char Inkling 2 Mini `PonderNet` G2P with per-channel
     INT8 + FP16 storage)
 - **Linear-time, zero-regex English TTS frontend** — handles real-world
-  TalkBack and mobile text (ALL-CAPS alerts, ISO/slash/written dates, 12h/24h
+  TalkBack and mobile text (ALL-CAPS alerts, ISO and written dates, slash
+  dates with a month-first or day-first preference, 12h/24h
   times, URLs/emails/paths, IPv4/IPv6, phone numbers, currency, units, signed
   ranges, Android build IDs, mixed-case/lowercase technical acronyms,
   superscripts/fractions, emoji, markdown links, bilingual Greek/English alerts
@@ -71,7 +72,7 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
 | `crates/runevox-model` | `#![forbid(unsafe_code)]` `.runevox` archive encoder/validator, `GOSLEX2\0` lossless front-coded lexicon reader/encoder, and G2P v2 schema. Zero external dependencies. |
 | `crates/runevox-runtime` | `#![forbid(unsafe_code)]` linear-time English TTS frontend (`src/english/`), G2P v2 Inkling 2 Mini inference (`src/g2p.rs`, `src/g2p_v2.rs`), abbreviation/URL-aware adaptive phrase splitter (`src/phrase_split.rs`), and Sonic WSOLA processor (`src/sonic.rs`). Only depends on `libm`. |
 | `crates/runevox-voice` | RuneVox v8 (`44.1 kHz` multi-speaker `src/v8/`) whole-phrase planner (`ProsodyFlow` OT-CFM + `A = S * L` knots), strictly-causal acoustic trunk, 75%-overlap harmonic-prior waveform head, ARM64 NEON / `i8mm` / `dotprod` / scalar kernels, packer (`runevox-pack-v8`), parity verifier (`runevox-verify-v8`), benchmark (`runevox-bench-v8`), and WAV renderer (`runevox-render-v8`, `--features frontend`). Only depends on `libm`. |
-| `crates/runevox-android` | Minimal Android JNI `cdylib` (`Java_app_grapheneos_speechservices_tts_NativeVoice_*`) exposing multi-voice v8 lifecycle and synthesis (`nativeCreateV8`, `nativeGetSampleRate`, `nativeLoadVoice`, `nativeUnloadVoice`, `nativeSynthesizeV8`, `nativeSetCancelled`, `nativeDestroy`), generation-checked `Arc` handle table (up to 16 concurrent engines, 64 voices per engine), batched `rangeStart` word markers, and bounded PCM16 callbacks. |
+| `crates/runevox-android` | Minimal Android JNI `cdylib` (`Java_app_grapheneos_speechservices_tts_NativeVoice_*`) exposing multi-voice v8 lifecycle and synthesis (`nativeCreateV8`, `nativeGetSampleRate`, `nativeLoadVoice`, `nativeUnloadVoice`, `nativeSynthesize`, `nativeSetCancelled`, `nativeDestroy`), generation-checked `Arc` handle table (up to 16 concurrent engines, 64 voices per engine), batched `rangeStart` word markers, and bounded PCM16 callbacks. |
 | `android/build-native.sh` | Reproducible NDK `arm64-v8a` and `x86_64` build script using `CARGO_ENCODED_RUSTFLAGS` path remapping, `llvm-strip`, and 16 KB ELF LOAD alignment checks. |
 | `research/g2p_v2/` | PyTorch G2P v2 training, external corpus prep (`prep_external_data.py`), 7-model consensus distillation (`run_ensemble_and_student.py`), 100%-data production student (`train_prod100.py`), and `g2p-v2.tensors` staging/export (`export_g2p_v2.py`). |
 | `research/runevox_v8/` | PyTorch `44.1 kHz` multi-speaker corpus prep (`prep_v84_studio.py`), planner and unified training (`train_planner_v8.py`, `train_unified_v8.py`), acoustic `W8A8` QAT (`qat_v8.py`, freezing the planner while fine-tuning adapter/trunk/head), held-out voice enrollment (`enroll_voice_v8.py`), evaluation (`eval_tts_v8.py`), folded export (`export_v8.py`), speaker ranking (`rank_speakers_v8.py`), Tier-1b voice polishing (`polish_voices_v8.py`), and loudness/EQ roster calibration (`calibrate_roster_v8.py`). |
@@ -145,16 +146,18 @@ cargo run --release -p runevox-runtime --bin runevox-verify-english -- \
 
 ### Build the stripped Android libraries (`arm64-v8a` and `x86_64`)
 
-Requires the Android NDK and the `aarch64-linux-android` and
-`x86_64-linux-android` Rust targets:
+Requires the Android NDK and Rust `1.100.1` (matching `CREDITS`) with the
+`aarch64-linux-android` and `x86_64-linux-android` targets installed.
 
 ```bash
-rustup target add aarch64-linux-android x86_64-linux-android
-ANDROID_NDK_ROOT=/path/to/ndk ./android/build-native.sh ./out/jniLibs
+rustup toolchain install 1.100.1 --target aarch64-linux-android,x86_64-linux-android
+ANDROID_NDK_ROOT=/path/to/ndk RUSTUP_TOOLCHAIN=1.100.1 ./android/build-native.sh ./out/jniLibs
 ```
 
 Pass specific ABI names after the output directory (for example,
 `./android/build-native.sh ./out/jniLibs arm64-v8a`) to build a single ABI.
+For local builds, `RUNEVOX_RUST_VERSION` overrides the expected compiler
+version (`any` skips the check). Use `RUSTUP_TOOLCHAIN` to select a toolchain.
 
 When redistributing `librunevox_android.so` (for example inside an Android APK),
 package repository-root `LICENSE` and `CREDITS` alongside the binary.

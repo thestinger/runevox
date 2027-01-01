@@ -29,7 +29,7 @@ pub(crate) const fn is_invisible_control(c: char) -> bool {
             | 0x034F
             | 0x061C
             | 0x180E
-            | 0x200B..=0x200C
+            | 0x200C
             | 0x200E..=0x200F
             | 0x202A..=0x202E
             | 0x2060..=0x2069

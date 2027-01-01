@@ -9,6 +9,7 @@ use jni::{
     objects::{JByteArray, JCharArray, JIntArray, JLongArray, JObject, JValue},
     sys::{jboolean, jfloat, jint, jlong},
 };
+use runevox_voice::SlashDateOrder;
 
 use super::purge_allocator;
 use crate::chunker::ChunkSink;
@@ -193,10 +194,10 @@ pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_native
 
 /// Streams `RuneVox` v8 (`44.1 kHz`) PCM16 little-endian audio and batched word-range markers
 /// for `voice` (`0` selects the pinned default voice) through `sink.onChunk`, returning exact
-/// accepted PCM frames.
+/// accepted PCM frames. `day_first` resolves ambiguous slash dates for this request only.
 #[allow(non_snake_case, clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_nativeSynthesizeV8<
+pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_nativeSynthesize<
     'local,
 >(
     mut unowned_env: EnvUnowned<'local>,
@@ -206,6 +207,7 @@ pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_native
     text_utf16: JCharArray<'local>,
     speed: jfloat,
     pitch: jfloat,
+    day_first: jboolean,
     output: JByteArray<'local>,
     markers_arr: JIntArray<'local>,
     sink: JObject<'local>,
@@ -219,6 +221,11 @@ pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_native
                 text_utf16: &utf16,
                 speed,
                 pitch,
+                slash_date_order: if day_first {
+                    SlashDateOrder::DayFirst
+                } else {
+                    SlashDateOrder::MonthFirst
+                },
                 pcm_capacity_bytes,
                 max_marker_ints,
             };

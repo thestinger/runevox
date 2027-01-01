@@ -22,6 +22,20 @@ else
 fi
 readonly RAW_NDK_DIRECTORY="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
 readonly NDK_API_LEVEL=35
+readonly EXPECTED_RUST_VERSION="${RUNEVOX_RUST_VERSION:-1.100.1}"
+# Check and build with the same compiler, including rustup directory overrides.
+readonly BUILD_RUSTC="${RUSTC:-${CARGO_BUILD_RUSTC:-rustc}}"
+
+if [[ "$EXPECTED_RUST_VERSION" != "any" ]]; then
+    if ! ACTUAL_RUST_VERSION="$(cd -P -- "$ROOT_DIRECTORY" && "$BUILD_RUSTC" --version | awk '{print $2}')"; then
+        echo "cannot check $BUILD_RUSTC (set RUSTC or install Rust $EXPECTED_RUST_VERSION)" >&2
+        exit 1
+    fi
+    if [[ "$ACTUAL_RUST_VERSION" != "$EXPECTED_RUST_VERSION" ]]; then
+        echo "expected rustc $EXPECTED_RUST_VERSION, found ${ACTUAL_RUST_VERSION:-unknown} (override with RUNEVOX_RUST_VERSION)" >&2
+        exit 1
+    fi
+fi
 
 if [[ -z "$RAW_NDK_DIRECTORY" ]]; then
     echo "ANDROID_NDK_ROOT or ANDROID_NDK_HOME must identify the Android NDK" >&2
@@ -102,6 +116,7 @@ build_abi() {
     (
         cd -P -- "$ROOT_DIRECTORY"
         env "$linker_var=$TOOLCHAIN/${clang_prefix}${NDK_API_LEVEL}-clang" \
+            RUSTC="$BUILD_RUSTC" \
             CARGO_HOME="$EFFECTIVE_CARGO_HOME" \
             CARGO_ENCODED_RUSTFLAGS="$ENCODED_RUSTFLAGS" \
             cargo build \

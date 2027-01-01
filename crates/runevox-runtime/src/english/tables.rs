@@ -204,6 +204,14 @@ pub(crate) fn is_spelled_acronym(upper: &str) -> bool {
             | "NFC"
             | "GPS"
             | "LTE"
+            | "WCDMA"
+            | "TDSCDMA"
+            | "HSDPA"
+            | "HSUPA"
+            | "HSPAP"
+            | "ICCID"
+            | "MSISDN"
+            | "AVRCP"
             | "SMS"
             | "MMS"
             | "RCS"
@@ -362,6 +370,7 @@ pub(crate) fn mixed_case_tech_acronym(word: &str) -> Option<&'static [TechAcrony
     const SOCS: &[TechAcronymPart] = &[spell_part("SOC", true)];
     const DOH: &[TechAcronymPart] = &[spell_part("DOH", false)];
     const DOT: &[TechAcronymPart] = &[spell_part("DOT", false)];
+    const EVDO: &[TechAcronymPart] = &[spell_part("EVDO", false)];
     const VOLTE: &[TechAcronymPart] = &[owned_part("Vo", "vˈO"), spell_part("LTE", false)];
     const VOWIFI: &[TechAcronymPart] = &[owned_part("Vo", "vˈO"), owned_part("Wi-Fi", "wˈIfˈI")];
     const VONR: &[TechAcronymPart] = &[owned_part("Vo", "vˈO"), spell_part("NR", false)];
@@ -370,6 +379,7 @@ pub(crate) fn mixed_case_tech_acronym(word: &str) -> Option<&'static [TechAcrony
         "SoCs" | "SoC's" => Some(SOCS),
         "DoH" => Some(DOH),
         "DoT" => Some(DOT),
+        "EvDo" => Some(EVDO),
         "VoLTE" => Some(VOLTE),
         "VoWiFi" | "VoWi-Fi" => Some(VOWIFI),
         "VoNR" => Some(VONR),
@@ -391,6 +401,7 @@ pub(crate) fn is_word_acronym(upper: &str) -> bool {
         upper,
         "NASA"
             | "NATO"
+            | "MAC"
             | "RAM"
             | "ROM"
             | "PIN"
@@ -449,6 +460,7 @@ pub(crate) fn is_short_english_word(upper: &str) -> bool {
             | "RUN"
             | "SET"
             | "GET"
+            | "GOT"
             | "PUT"
             | "USE"
             | "TRY"

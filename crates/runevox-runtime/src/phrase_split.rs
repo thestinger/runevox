@@ -558,7 +558,7 @@ const fn is_dropped_between_links(c: char) -> bool {
     crate::english::chars::is_invisible_control(c)
         || crate::english::chars::is_skin_tone_modifier(c)
         || crate::english::chars::is_combining_mark(c)
-        || c == '\u{200D}'
+        || matches!(c, '\u{200B}' | '\u{200D}')
         || (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
@@ -701,7 +701,7 @@ pub(crate) fn find_markdown_link_end(text: &str, start: usize) -> Option<usize> 
 }
 
 fn is_space(character: char) -> bool {
-    u16::try_from(u32::from(character)).is_ok_and(is_java_whitespace)
+    character == '\u{200B}' || u16::try_from(u32::from(character)).is_ok_and(is_java_whitespace)
 }
 
 #[cfg(test)]
@@ -714,6 +714,8 @@ mod tests {
     #[test]
     fn phrase_limits_preserve_unicode_and_prefer_punctuation() {
         assert_eq!(mini_phrases(" \t\n"), [] as [&str; 0]);
+        assert_eq!(mini_phrases("\u{200B} \u{200B}"), [] as [&str; 0]);
+        assert_eq!(mini_phrases("Hi.\u{200B}Hello!"), ["Hi.", "Hello!"]);
         assert_eq!(mini_phrases("Hi. Hello!"), ["Hi.", "Hello!"]);
         let long = format!("{}; {}", "a".repeat(90), "b".repeat(70));
         assert_eq!(

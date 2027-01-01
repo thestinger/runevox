@@ -15,7 +15,7 @@ mod text_frontend;
 pub use english::{
     AlignedPhonemization, EnglishFrontend, EnglishFrontendError, EnglishG2pFallback,
     EnglishPhonemization, EnglishPhonemizationTrace, EnglishResolvedToken, EnglishTokenTrace,
-    G2pCache, WordByteAnchor,
+    G2pCache, SlashDateOrder, WordByteAnchor,
 };
 pub use g2p::{G2pError, GraphemeToPhoneme};
 pub use phrase_split::{

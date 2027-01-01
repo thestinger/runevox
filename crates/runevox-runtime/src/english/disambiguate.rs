@@ -4,6 +4,9 @@ use runevox_model::text_frontend::{LexiconValue, PackedLexicon};
 
 use super::pronounce::{PronounceMode, SpokenItem};
 
+#[cfg(test)]
+mod tests;
+
 // Stable indices into `runevox_model::text_frontend::POS_OUTCOMES`.
 pub(crate) const TAG_PROPN: u8 = 0;
 pub(crate) const TAG_PUNCT: u8 = 1;
@@ -290,7 +293,7 @@ fn is_det_or_poss(w: &str) -> bool {
     )
 }
 
-fn is_modal_or_do(w: &str) -> bool {
+pub(super) fn is_modal_or_do(w: &str) -> bool {
     matches!(
         w,
         "will"
@@ -430,6 +433,32 @@ fn classify_read(items: &[SpokenItem], lowers: &[String], idx: usize) -> Homogra
         if pw == "to" || is_modal_or_do(pw) {
             return HomographRole::PresentVerb;
         }
+        let next = next_word(items, idx);
+        let nw = next.map_or("", |n| lowers[n].as_str());
+        let next2 = next.and_then(|n| next_word(items, n));
+        let after = next2.map_or("", |n| lowers[n].as_str());
+        // "Open as read/write" or "as read and write", but not
+        // "mark as read and write a reply".
+        if after == "write" && (nw == "slash" || (matches!(nw, "and" | "or")
+            && next2.is_some_and(|n| next_word(items, n).is_none()))) {
+            return HomographRole::PresentVerb;
+        }
+        // Message status ("mark as read") vs. rights ("has read access").
+        if pw == "as" && nw != "only" && prev_word(items, p).is_none_or(|q| lowers[q] != "such") {
+            return HomographRole::Participle;
+        }
+        // "Read access" can itself be followed by a noun in the object
+        // of a past-tense verb ("Alex read access logs").
+        let access_mode = matches!(nw, "access" | "permission" | "permissions")
+            && next2.is_none_or(|n| !matches!(items[n].tag_id, TAG_NOUN | TAG_PROPN));
+        if !is_subject_pronoun(pw)
+            && (access_mode
+                || (nw == "error" && next2.is_none())
+                || (next.is_none() && matches!(pw, "background" | "history" | "medical" | "fitness"))
+                || (pw == "request" && after == "permission"))
+        {
+            return HomographRole::PresentVerb;
+        }
         // 2. Preceded by `be` or `have` -> past participle `ɹˈɛd` (`was read`, `has read`).
         if is_be_form(pw) || is_have_form(pw) {
             return HomographRole::Participle;
@@ -459,6 +488,10 @@ fn classify_read(items: &[SpokenItem], lowers: &[String], idx: usize) -> Homogra
             }
             // `he/she/it read` (uninflected 3sg!) MUST be past tense `ɹˈɛd`!
             return HomographRole::PastTense;
+        }
+        // A coordinated base form ("can no longer read or write").
+        if matches!(nw, "or" | "and") && after == "write" {
+            return HomographRole::PresentVerb;
         }
         // 4. Proper noun or singular noun subject (`Oswald read the letter`) -> past tense `ɹˈɛd`!
         if matches!(items[p].tag_id, TAG_PROPN | TAG_NOUN) && !pw.ends_with('s') {
@@ -659,18 +692,139 @@ fn classify_close(items: &[SpokenItem], lowers: &[String], idx: usize) -> Homogr
     HomographRole::Adjective
 }
 
+fn classify_content(items: &[SpokenItem], lowers: &[String], idx: usize) -> Option<HomographRole> {
+    let prev = prev_word(items, idx);
+    let next = next_word(items, idx);
+    let pw = prev.map_or("", |p| lowers[p].as_str());
+    let nw = next.map_or("", |n| lowers[n].as_str());
+
+    let before = prev
+        .and_then(|p| prev_word(items, p))
+        .map_or("", |p| lowers[p].as_str());
+    // Inverted questions ("are you content?") and object complements
+    // ("made her content") differ from "show her content".
+    if (pw == "thou" && before == "art")
+        || (is_object_pronoun(pw)
+            && matches!(before, "make" | "makes" | "made" | "keep" | "keeps" | "kept"))
+    {
+        return Some(HomographRole::Adjective);
+    }
+    if is_det_or_poss(pw) || nw == "of" {
+        return Some(HomographRole::Noun);
+    }
+    // "Content oneself" and "she contents herself" retain final stress.
+    if nw.ends_with("self") || nw.ends_with("selves")
+        || (matches!(pw, "to" | "not") && is_object_pronoun(nw)
+            && next.and_then(|n| next_word(items, n)).is_none_or(|n| {
+                matches!(items[n].tag_id, TAG_ADP | TAG_CCONJ | TAG_ADV)
+            }))
+        || (is_modal_or_do(pw) && (is_object_pronoun(nw) || is_det_or_poss(nw)))
+    {
+        return Some(HomographRole::Verb);
+    }
+    if lowers[idx] == "contents" {
+        return Some(HomographRole::Noun);
+    }
+    // The older abstract noun meaning "contentment" also has final stress.
+    // Keep the lexicon default for expressions such as "a sense of content".
+    if matches!(pw, "heart's" | "hearts" | "hearts'") {
+        return None;
+    }
+    if matches!(nw, "" | "and" | "with" | "in")
+        && (matches!(pw, "quiet" | "calm" | "peaceful" | "serene")
+            || (pw == "of" && matches!(before, "sense" | "feeling" | "state" | "degree"
+                | "haven" | "sigh" | "expression" | "atmosphere")))
+    {
+        return None;
+    }
+    // Linking verbs and degree modifiers signal the state of mind.
+    if let Some(p) = prev_non_adv(items, lowers, idx) {
+        let head = lowers[p].as_str();
+        if (is_be_form(head) && prev_word(items, p).is_none_or(|q| lowers[q] != "there"))
+            || (is_subject_pronoun(head) && prev_word(items, p).is_some_and(|q| is_be_form(&lowers[q])))
+            || (head == "art" && before == "thou")
+            || matches!(head,
+                "i'm" | "you're" | "we're" | "they're" | "he's" | "she's" | "it's"
+                | "isn't" | "aren't" | "wasn't" | "weren't"
+                | "feel" | "feels" | "felt" | "feeling" | "seem" | "seems" | "seemed"
+                | "remain" | "remains" | "remained" | "look" | "looks" | "looked"
+                | "become" | "becomes" | "became" | "stay" | "stays" | "stayed"
+                | "rest" | "rests" | "rested" | "so" | "quite" | "well" | "ill" | "half")
+        {
+            return Some(HomographRole::Adjective);
+        }
+    }
+    // Adjacent adjectives, comparisons and infinitive complements.
+    let after = next
+        .and_then(|n| next_word(items, n))
+        .map_or("", |n| lowers[n].as_str());
+    let mood = |w: &str| {
+        matches!(w, "happy" | "calm" | "glad" | "safe" | "satisfied" | "happiness"
+            | "angry" | "sunny" | "tired" | "peace" | "love" | "discontent")
+    };
+    if matches!(pw, "not" | "very" | "too" | "than" | "ever")
+        || (pw == "longer" && before == "no")
+        || (matches!(nw, "with" | "to") && matches!(pw,
+            "just" | "long" | "longer" | "sadly" | "perfectly" | "entirely" | "fully" | "quite"))
+        || (matches!(pw, "more" | "less") && (is_be_form(before) || nw == "than"))
+        || (nw == "with" && prev.is_none())
+        || (nw == "to" && (matches!(after, "have" | "remain" | "stay" | "wait" | "settle")
+            || pw == "better" || (pw == "more" && before == "the")))
+        || (matches!(nw, "and" | "or") && mood(after))
+        || (matches!(pw, "and" | "or" | "but") && mood(before))
+        || (pw == "and" && before.is_empty() && next.is_none())
+    {
+        return Some(HomographRole::Adjective);
+    }
+    Some(HomographRole::Noun)
+}
+
+fn follows_relative_that(items: &[SpokenItem], lowers: &[String], idx: usize) -> bool {
+    // "apps that use data" / "an app that uses data", but "that use of data".
+    prev_word(items, idx).is_some_and(|p| {
+        lowers[p] == "that"
+            && prev_word(items, p)
+                .is_some_and(|q| matches!(items[q].tag_id, TAG_NOUN | TAG_PROPN)
+                    && (lowers[idx].ends_with('s') || lowers[q].ends_with('s')))
+    }) && next_word(items, idx).is_some_and(|n| lowers[n] != "of" && items[n].tag_id != TAG_AUX)
+}
+
 fn classify_use(items: &[SpokenItem], lowers: &[String], idx: usize) -> HomographRole {
+    if follows_relative_that(items, lowers, idx) {
+        return HomographRole::Verb;
+    }
+    let next = next_word(items, idx);
     if let Some(p) = prev_word(items, idx) {
         let pw = lowers[p].as_str();
         if is_det_or_poss(pw)
             || items[p].tag_id == TAG_ADJ
-            || matches!(pw, "in" | "of" | "for" | "out" | "good" | "full" | "further" | "no")
+            || matches!(pw, "in" | "of" | "for" | "out" | "personal" | "single" | "excessive"
+                | "average" | "maximum" | "avg" | "max")
+        {
+            return HomographRole::Noun;
+        }
+        // Resource + use ("battery use", "data use limit"). A following
+        // object or inverted auxiliary ("does the app use?") suggests a verb.
+        if matches!(pw, "app" | "battery" | "storage" | "data" | "memory" | "ram" | "power"
+            | "energy" | "network" | "device" | "camera" | "microphone" | "location"
+            | "credential" | "development" | "phone" | "bandwidth" | "cpu")
+            && next.is_none_or(|n| {
+                matches!(items[n].tag_id, TAG_AUX | TAG_ADP | TAG_CCONJ)
+                    || matches!(lowers[n].as_str(), "since" | "only" | "background"
+                        | "limit" | "period" | "policy" | "statistics" | "details")
+            })
+            // Count source words, since a product name can expand to
+            // several spoken items. "Do I limit app use?" has its own subject.
+            && !std::iter::successors(prev_word(items, p), |&q| prev_word(items, q))
+                .take_while(|&q| items[p].src_idx.saturating_sub(items[q].src_idx) <= 6)
+                .any(|q| is_modal_or_do(&lowers[q]) && !is_subject_pronoun(&lowers[q + 1]))
         {
             return HomographRole::Noun;
         }
     }
-    if let Some(n) = next_word(items, idx)
-        && lowers[n] == "of"
+    if let Some(n) = next
+        && (lowers[n] == "of" || (matches!(lowers[n].as_str(), "case" | "cases")
+            && prev_word(items, idx).is_none_or(|p| items[p].tag_id == TAG_NOUN)))
     {
         return HomographRole::Noun;
     }
@@ -765,12 +919,102 @@ fn is_determiner_that(items: &[SpokenItem], lowers: &[String], idx: usize) -> bo
     false
 }
 
+/// Imperatives with bare objects are common on controls. Require an action
+/// context as well as a plausible object ("Record audio" vs "record sales").
+fn is_control_verb(items: &[SpokenItem], lowers: &[String], idx: usize) -> bool {
+    let word = lowers[idx].as_str();
+    let prev = prev_non_adv(items, lowers, idx);
+    let pw = prev.map_or("", |p| lowers[p].as_str());
+    let next = next_word(items, idx);
+    let nw = next.map_or("", |n| lowers[n].as_str());
+    if word == "record" && (pw == "auto" || (pw == "screen" && matches!(nw, "" | "session"))) {
+        return true;
+    }
+    let plural_subject = word == "record" && pw.ends_with('s')
+        && prev.is_some_and(|p| matches!(items[p].tag_id, TAG_NOUN | TAG_PROPN));
+    if !plural_subject && !matches!(pw, "" | "please" | "and" | "or") {
+        return false;
+    }
+    let Some(n) = next else {
+        return matches!(word, "record" | "decrease") && matches!(pw, "" | "please");
+    };
+    match word {
+        "record" | "records" => {
+            // A number or initialism can identify a database record. Look
+            // past the whole source chunk for an actual recording object.
+            let mut object = n;
+            if items[n].mode == PronounceMode::Spell || items[n].tag_id == TAG_NUM || nw == "one" {
+                while items[object].src_idx == items[n].src_idx {
+                    let Some(after) = next_word(items, object) else { return false };
+                    object = after;
+                }
+            }
+            matches!(nw, "all" | "only" | "entire" | "selected" | "what" | "now" | "again")
+                || matches!(lowers[object].as_str(),
+                    "audio" | "video" | "videos" | "sound" | "voice" | "call" | "calls"
+                    | "screen" | "window" | "display" | "microphone" | "device" | "touch"
+                    | "activity" | "trace" | "system" | "heap" | "issue" | "profile" | "app" | "apps")
+        }
+        "separate" => matches!(nw, "by" | "overlapping")
+            || next_word(items, n).is_some_and(|n2| {
+                lowers[n2] == "from"
+                    || ((items[n].tag_id == TAG_ADJ || matches!(nw, "work" | "personal"))
+                        && next_word(items, n2).is_some_and(|n3| lowers[n3] == "from"))
+            }),
+        "project" => matches!(nw, "media" | "screen" | "video" | "photos" | "images" | "slides"),
+        "permit" => nw == "access",
+        "decrease" => matches!(pw, "" | "please")
+            && (nw == "by" || matches!(items[n].tag_id, TAG_NOUN | TAG_PROPN)),
+        _ => false,
+    }
+}
+
 fn classify_generic_map_word(
     items: &[SpokenItem],
     lowers: &[String],
     idx: usize,
     opts: runevox_model::text_frontend::LexiconOptions<'_>,
 ) -> Option<HomographRole> {
+    let prev = prev_word(items, idx);
+    let next = next_word(items, idx);
+    let pw = prev.map_or("", |p| lowers[p].as_str());
+    let nw = next.map_or("", |n| lowers[n].as_str());
+    match lowers[idx].as_str() {
+        "content" | "contents" => return classify_content(items, lowers, idx),
+        "uses" | "estimate" | "records" if follows_relative_that(items, lowers, idx) => {
+            return Some(HomographRole::Verb);
+        }
+        "abuse" if matches!(pw, "report" | "reporting" | "reported" | "flag" | "prevent"
+            | "stop" | "suspected" | "child" | "drug" | "substance" | "domestic" | "verbal"
+            | "physical" | "sexual" | "online" | "against" | "of" | "as")
+            || matches!(nw, "report" | "reports" | "complaint" | "complaints")
+            || (matches!(pw, "and" | "or") && prev.and_then(|p| prev_word(items, p))
+                .is_some_and(|q| matches!(lowers[q].as_str(), "spam" | "fraud" | "harassment")))
+            => return Some(HomographRole::Noun),
+        "estimate" if next.is_some_and(|n| items[n].tag_id == TAG_AUX) => {
+            return Some(HomographRole::Noun);
+        }
+        // Allow modifiers ("an invalid recovery code") and coordinated
+        // adjectives ("invalid or expired PIN") without changing references
+        // to people in prose ("our invalid said", "an invalid aunt").
+        "invalid" if std::iter::successors(next, |&n| next_word(items, n))
+            .take(if nw == "or" { 3 } else { 2 })
+            .any(|n| matches!(lowers[n].as_str(),
+                "character" | "characters" | "code" | "date" | "time" | "timer" | "number"
+                | "address" | "name" | "username" | "password" | "format" | "value" | "file"
+                | "key" | "pin" | "token" | "setting" | "argument" | "parameter" | "port"
+                | "url" | "certificate" | "signature" | "checksum" | "id")) =>
+        {
+            return Some(HomographRole::Adjective);
+        }
+        "affects" if next.is_some_and(|n| !matches!(items[n].tag_id, TAG_AUX | TAG_ADP | TAG_CCONJ)) => {
+            return Some(HomographRole::Verb);
+        }
+        "record" | "records" | "separate" | "project" | "decrease" | "permit"
+            if is_control_verb(items, lowers, idx) => return Some(HomographRole::Verb),
+        _ => {}
+    }
+
     let has_verb = opts.get("VERB").is_some();
     let has_noun = opts.get("NOUN").is_some();
     let has_adj = opts.get("ADJ").is_some();
@@ -801,15 +1045,12 @@ fn classify_generic_map_word(
     }
 
     // `<word> of` -> NOUN (`objects of affection`, `record of`)
-    if let Some(n) = next_word(items, idx) {
-        let nw = lowers[n].as_str();
+    if next.is_some() {
         if nw == "of" && has_noun {
             return Some(HomographRole::Noun);
         }
         // `<word> the/a/him/himself/it` -> VERB (`presents the histologist`, `present himself`, `record a video`)
-        if (is_det_or_poss(nw) || is_object_pronoun(nw))
-            && has_verb
-            && prev_word(items, idx).is_none_or(|p| !is_det_or_poss(&lowers[p]))
+        if (is_det_or_poss(nw) || is_object_pronoun(nw)) && has_verb && !is_det_or_poss(pw)
         {
             return Some(HomographRole::Verb);
         }

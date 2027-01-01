@@ -20,6 +20,8 @@ pub use planner::{
     ContinuityStep, MAX_FLOW_STEPS, MAX_PHONES, PhrasePlan, PlanError, PlanNoise, PlanOptions,
     RequestProsody, extract_phone_side_features,
 };
+#[cfg(feature = "frontend")]
+pub use runevox_runtime::SlashDateOrder;
 pub use schema::SchemaError;
 pub use session::{ChunkSchedule, VoiceError};
 pub use text_synth::StreamTiming;
