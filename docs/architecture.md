@@ -146,7 +146,7 @@ UTF-8 text
   `Arc` handle table (`MAX_ENGINES = 16` concurrent engines, up to
   `MAX_VOICES_PER_ENGINE = 64` voices per engine, eliminating raw-pointer
   use-after-free):
-  - `nativeCreateV8(fds, offsets, lengths) -> jlong` — sequentially reads
+  - `nativeCreate(fds, offsets, lengths) -> jlong` — sequentially reads
     (using `try_reserve_exact`) the 4 asset FD slices (`lexicon.bin`,
     `g2p.tensors`, `base-en-44k.runevox`, and pinned default `.rvvoice` pack at
     voice token `0`) via duplicated descriptors, retaining the packed lexicon
@@ -154,10 +154,10 @@ UTF-8 text
     keep peak load RAM minimal.
   - `nativeGetSampleRate(handle) -> jint` — returns the loaded engine sample
     rate (`44100`).
-  - `nativeLoadVoice(handle, fd, offset, length) -> jlong` /
-    `nativeUnloadVoice(handle, voiceToken: jlong) -> jboolean` — dynamically
-    loads (verifying `voice.base_fingerprint`) and unloads additional `.rvvoice`
-    packs against the shared frozen base.
+  - `nativeLoadVoice(handle, fd, offset, length) -> jlong` — verifies
+    `voice.base_fingerprint` against the shared base and returns a nonzero
+    token for the loaded `.rvvoice` pack. The token is valid only for this
+    engine and expires when `nativeDestroy` removes the engine.
   - `nativeSynthesize(handle, voiceToken, textUtf16, speed, pitch, dayFirst: jboolean, pcmBuf, markerBuf, sink) -> jlong`
     — SpeechServices supplies the numeric date order for its Android context on
     each request, independently of the selected voice. Only ambiguous dates such

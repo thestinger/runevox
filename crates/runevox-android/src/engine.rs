@@ -277,33 +277,6 @@ impl EngineRegistry {
         reservation.commit(prepared, "Voice pack handle table poisoned")
     }
 
-    /// Unloads a previously loaded non-default voice token from a v8 engine.
-    ///
-    /// Returns `Ok(true)` if removed, `Ok(false)` if `voice_handle == 0` (the pinned default
-    /// voice cannot be unloaded) or the token was already unloaded / unknown, and `Err` if
-    /// `engine_handle` is invalid or not a v8 engine.
-    pub(crate) fn unload_voice(
-        &self,
-        engine_handle: i64,
-        voice_handle: i64,
-    ) -> Result<bool, NativeError> {
-        let engine = self.lookup(engine_handle)?;
-        let v8 = engine.as_v8()?;
-        if voice_handle == 0 {
-            return Ok(false);
-        }
-        let removed: Option<Arc<PreparedVoiceV8>> = {
-            let mut voices = v8
-                .voices
-                .lock()
-                .map_err(|_| NativeError::new("Voice pack handle table poisoned"))?;
-            voices.remove(voice_handle).unwrap_or_default()
-        };
-        let was_present = removed.is_some();
-        drop(removed);
-        Ok(was_present)
-    }
-
     /// Streams `RuneVox` v8 (`44.1 kHz`) synthesis for `voice_handle` (`0` = pinned default voice)
     /// through `sink` and returns exact accepted frames.
     pub(crate) fn synthesize_v8(
@@ -318,7 +291,7 @@ impl EngineRegistry {
         let v8 = engine.as_v8()?;
 
         // Snapshot the selected voice under a short lock before taking the synthesis lock so
-        // concurrent voice loads/unloads never block on audio inference.
+        // concurrent voice loads never block on audio inference.
         let selected_voice = if voice_handle == 0 {
             Arc::clone(&v8.default_voice)
         } else {
@@ -776,23 +749,6 @@ mod tests {
         );
         assert!(partial_frames > 0 && partial_frames < frames_b);
 
-        // Default voice cannot be unloaded; voice B can be unloaded once and its weights are freed
-        // immediately because `synthesize_v8` restores the pinned default voice on exit.
-        let voice_b_weak = {
-            let eng = reg.lookup(eng_a).expect("lookup");
-            let v8 = eng.as_v8().expect("v8");
-            let voices = v8.voices.lock().expect("voices");
-            Arc::downgrade(voices.get(voice_b).expect("voice_b present"))
-        };
-        assert!(!reg.unload_voice(eng_a, 0).expect("unload default"));
-        assert!(reg.unload_voice(eng_a, voice_b).expect("unload B"));
-        assert!(
-            voice_b_weak.upgrade().is_none(),
-            "unloaded last-used voice must be freed immediately"
-        );
-        assert!(!reg.unload_voice(eng_a, voice_b).expect("double unload B"));
-        assert!(reg.synthesize_v8(eng_a, voice_b, &req, &mut NullSink).is_err());
-
         // Cross-engine voice token isolation: voice loaded on engine 2 cannot be used on eng_a.
         let eng_2 = reg
             .create_v8(
@@ -810,8 +766,23 @@ mod tests {
                 .is_err()
         );
 
+        // Keep the engine alive to check that destroy drains even the last-used pack
+        // after cancellation, before the rest of the engine is released.
+        let engine = reg.lookup(eng_a).expect("lookup");
+        let voice_b_weak = {
+            let v8 = engine.as_v8().expect("v8");
+            let voices = v8.voices.lock().expect("voices");
+            Arc::downgrade(voices.get(voice_b).expect("voice_b present"))
+        };
         let before = V8_PURGES.load(Ordering::SeqCst);
         reg.destroy(eng_a).expect("destroy A");
+        assert!(voice_b_weak.upgrade().is_none());
+        assert!(
+            reg.synthesize_v8(eng_a, voice_b, &req, &mut NullSink)
+                .is_err()
+        );
+        assert_eq!(V8_PURGES.load(Ordering::SeqCst), before);
+        drop(engine);
         assert_eq!(V8_PURGES.load(Ordering::SeqCst), before + 1);
         reg.destroy(eng_2).expect("destroy 2");
         assert_eq!(V8_PURGES.load(Ordering::SeqCst), before + 2);

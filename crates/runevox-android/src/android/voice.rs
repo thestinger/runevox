@@ -75,7 +75,7 @@ fn read_jni_utf16(
 /// default `.rvvoice`) into a `44.1 kHz` multi-voice `RuneVox` v8 streaming synthesizer.
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_nativeCreateV8<'local>(
+pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_nativeCreate<'local>(
     mut unowned_env: EnvUnowned<'local>,
     _this: JObject<'local>,
     fds: JIntArray<'local>,
@@ -154,22 +154,6 @@ pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_native
                 read_fd_range("runevox-v8-voice", fd, offset, length, MAX_VOICE_PACK_BYTES)
             })
         })
-        .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-/// Unloads a previously loaded non-default voice token from a `RuneVox` v8 engine.
-#[allow(non_snake_case)]
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_app_grapheneos_speechservices_tts_NativeVoice_nativeUnloadVoice<
-    'local,
->(
-    mut unowned_env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-    handle: jlong,
-    voice: jlong,
-) -> jboolean {
-    unowned_env
-        .with_env(|_| REGISTRY.unload_voice(handle, voice))
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 

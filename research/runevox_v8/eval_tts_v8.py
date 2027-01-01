@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 
@@ -47,8 +48,9 @@ from .source44k import SAMPLE_RATE_44K
 
 ROOT = Path(__file__).resolve().parents[2]
 PHONEMIZE_BIN = ROOT / "target/release/runevox-phonemize-batch"
-LEXICON_BIN = ROOT / "data/runevox_v7/android/lexicon-v2.bin"
-G2P_TENSORS = ROOT / "data/stage2_v3/android/g2p-v2.tensors"
+MODELS_DIR = Path(os.environ.get("RUNEVOX_MODELS_DIR") or ROOT.parent / "runevox-models")
+LEXICON_BIN = MODELS_DIR / "lexicon.bin"
+G2P_TENSORS = MODELS_DIR / "g2p.tensors"
 
 
 def phonemize_text_rust(text: str) -> np.ndarray:

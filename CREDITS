@@ -71,9 +71,9 @@ License: Apache License, Version 2.0
   frontend written to emit the `PHONE_SYMBOLS` IPA inventory and consume
   `GOSLEX2\0` dictionaries without copied upstream Misaki code.
 
-## RuneVox G2P v2 Training Corpora (`g2p-v2.tensors`)
+## RuneVox G2P v2 Training Corpora (`g2p.tensors`)
 
-Runtime G2P v2 weight asset `g2p-v2.tensors` (SHA-256
+Runtime G2P v2 weight asset `g2p.tensors` (SHA-256
 `a59c4aea9ee80163c4d02fd3fab85d911caee37388af8d03a25d61e3cddb1fbe`, `1,290,240`
 bytes, distributed outside this git tree; executed by
 `crates/runevox-model/src/g2p.rs` and `crates/runevox-runtime/src/g2p_v2.rs`)

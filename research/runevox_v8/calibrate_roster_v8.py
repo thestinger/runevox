@@ -213,43 +213,16 @@ def pack_variant(
         raise
 
 
-def _first_existing(candidates: list[Path]) -> Path:
-    for cand in candidates:
-        if cand.exists():
-            return cand
-    return candidates[0]
-
-
 def main() -> None:
     scratch = Path(os.environ.get("RUNEVOX_SCRATCH", "/scratch/runevox"))
+    models_dir = Path(os.environ.get("RUNEVOX_MODELS_DIR") or REPO_ROOT.parent / "runevox-models")
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-staging", type=Path, default=scratch / "runevox_v8/export_v8_v5/voices_staging")
     ap.add_argument("--tier1b-staging", type=Path, default=scratch / "runevox_v8/voice_roster_v85/vctk_tier1b_staging")
     ap.add_argument("--out-dir", type=Path, default=scratch / "runevox_v8/voice_roster_v85/calibrated")
-    ap.add_argument(
-        "--base-model",
-        type=Path,
-        default=_first_existing([
-            REPO_ROOT / "data/runevox_v8/android/base-en-44k.runevox",
-            scratch / "archive/legacy-data/runevox_v8/android/base-en-44k.runevox",
-        ]),
-    )
-    ap.add_argument(
-        "--lexicon",
-        type=Path,
-        default=_first_existing([
-            REPO_ROOT / "data/runevox_v7/android/lexicon-v2.bin",
-            scratch / "archive/legacy-data/runevox_v7/android/lexicon-v2.bin",
-        ]),
-    )
-    ap.add_argument(
-        "--g2p",
-        type=Path,
-        default=_first_existing([
-            REPO_ROOT / "data/stage2_v3/android/g2p-v2.tensors",
-            scratch / "archive/legacy-data/stage2_v3/android/g2p-v2.tensors",
-        ]),
-    )
+    ap.add_argument("--base-model", type=Path, default=models_dir / "base-en-44k.runevox")
+    ap.add_argument("--lexicon", type=Path, default=models_dir / "lexicon.bin")
+    ap.add_argument("--g2p", type=Path, default=models_dir / "g2p.tensors")
     ap.add_argument("--pack-bin", type=Path, default=REPO_ROOT / "target/release/runevox-pack-v8")
     ap.add_argument("--render-bin", type=Path, default=REPO_ROOT / "target/release/runevox-render-v8")
     args = ap.parse_args()

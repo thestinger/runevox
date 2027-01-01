@@ -45,17 +45,8 @@ def default_lexicon_path() -> Path:
     env_lex = os.environ.get("RUNEVOX_LEXICON")
     if env_lex:
         return Path(env_lex)
-    scratch = default_scratch_root()
-    candidates = [
-        REPO_ROOT / "data/runevox_v7/android/lexicon-v2.bin",
-        scratch / "archive/legacy-data/runevox_v7/android/lexicon-v2.bin",
-        REPO_ROOT / "data/mb_istft/native-performance-v160/service/assets/lexicon.bin",
-        scratch / "archive/legacy-data/mb_istft/native-performance-v160/service/assets/lexicon.bin",
-    ]
-    for cand in candidates:
-        if cand.exists():
-            return cand
-    return candidates[0]
+    models_dir = Path(os.environ.get("RUNEVOX_MODELS_DIR") or REPO_ROOT.parent / "runevox-models")
+    return models_dir / "lexicon.bin"
 
 
 # Productive affixes matching runevox-runtime/src/english/pronounce.rs + Latinate derivational suffixes

@@ -2,7 +2,7 @@
 """
 RuneVox G2P v2 — Learned Adaptive Recursivity (PonderNet) on Inkling 2 Mini.
 
-Architecture shipped in `g2p-v2.tensors`:
+Architecture shipped in `g2p.tensors`
   - Compact backbone (d=160, 8 heads, 2 core blocks, ff=416, gate_rank=32 -> ~1.14M params)
   - Learned per-word halting gate across K in {1..K_max} (`halt_threshold` default 0.50)
   - Exact differentiable PonderNet expected RNN-T + aux CTC + TruncGeom KL objective
