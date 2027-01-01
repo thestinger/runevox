@@ -58,13 +58,14 @@ statistics live in each `.rvvoice` pack's `voice.calib` tensor).
 
 At load time, `runevox-voice` packs the 53 `Int8` matrices directly into
 architecture-specific `i8mm` (`[out/8, k/8, 4, 2, 8]`), `dotprod`
-(`[out/4, k/4, 4, 4]`), or row-major scalar `PackedLinearI8` tiles for native
-`W8A8` execution (never expanding them to `Float32`), and dequantizes the small
-`Float16` tensors once into `Float32` packed NEON/scalar buffers. When preparing
-a `.rvvoice` pack, adapter FiLM scales fold into RMSNorm weights and `W8A8`
-trunk FiLM scales fold into per-row output dequantization scales (zero extra
-MACs in `W8A8` mode; FP32 trunk execution applies `mul_add` per frame, and
-non-unity `post_gain` scales output PCM samples).
+(`[out/4, k/4, 4, 4]`), x86_64 AVX2 + FMA (`[out/8, k/2, 8, 2]`), or
+row-major scalar `PackedLinearI8` tiles for native `W8A8` execution (never
+expanding them to `Float32`), and dequantizes the small `Float16` tensors once
+into packed `Float32` buffers. When preparing a `.rvvoice` pack, adapter FiLM
+scales fold into RMSNorm weights and `W8A8` trunk FiLM scales fold into per-row
+output dequantization scales (zero extra MACs in `W8A8` mode). FP32 trunk
+execution applies `mul_add` per frame, and non-unity `post_gain` scales output
+PCM samples.
 
 ## 2. `GOSLEX2\0` Packed Lexicon (`crates/runevox-model/src/text_frontend.rs`)
 

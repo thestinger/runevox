@@ -1,4 +1,4 @@
-//! Safe slice-based compute kernels with `AArch64` NEON + `i8mm`/`dotprod` fast paths and portable scalar fallbacks.
+//! Slice-based compute kernels with `AArch64` NEON, `x86_64` AVX2 + FMA, and portable fallbacks.
 
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
@@ -8,9 +8,42 @@ pub mod i8;
 #[cfg(target_arch = "aarch64")]
 #[allow(unsafe_code)]
 mod neon;
+#[allow(clippy::inline_always, reason = "inline hot loops into the AVX2 + FMA target")]
 mod scalar;
 
 pub use i8::PackedLinearI8;
+
+#[cfg(target_arch = "x86_64")]
+fn has_avx2_fma() -> bool {
+    std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
+}
+
+// Both the closure and its kernel must inline into the target-feature
+// function. Otherwise LLVM can emit a call back to the baseline loop.
+#[cfg(not(target_arch = "aarch64"))]
+macro_rules! dispatch {
+    ($body:expr) => {
+        $crate::kernels::dispatch_kernel(#[inline(always)] || $body)
+    };
+}
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) use dispatch;
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+pub(crate) fn dispatch_kernel(kernel: impl FnOnce()) {
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        #[target_feature(enable = "avx2,fma")]
+        fn avx2(kernel: impl FnOnce()) {
+            kernel();
+        }
+        // SAFETY: both required features were detected above.
+        #[allow(unsafe_code)]
+        return unsafe { avx2(kernel) };
+    }
+    kernel();
+}
 
 /// Epilogue activation applied to a packed projection output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,7 +129,7 @@ impl PackedLinear {
         #[cfg(target_arch = "aarch64")]
         neon::packed_linear_neon(self, input, rows, output, accumulate, epilogue);
         #[cfg(not(target_arch = "aarch64"))]
-        scalar::packed_linear_scalar(self, input, rows, output, accumulate, epilogue);
+        dispatch!(scalar::packed_linear_scalar(self, input, rows, output, accumulate, epilogue));
     }
 }
 
@@ -228,7 +261,7 @@ pub fn rmsnorm_unit_rows(input: &[f32], output: &mut [f32], rows: usize, dim: us
     #[cfg(target_arch = "aarch64")]
     neon::rmsnorm_unit_rows_neon(input, output, rows, dim, eps);
     #[cfg(not(target_arch = "aarch64"))]
-    scalar::rmsnorm_unit_rows_scalar(input, output, rows, dim, eps);
+    dispatch!(scalar::rmsnorm_unit_rows_scalar(input, output, rows, dim, eps));
 }
 
 /// Normalizes each row of `[rows, dim]` by `rsqrt(mean(x^2) + eps) * weight`.
@@ -314,7 +347,7 @@ pub fn depthwise_conv1d_tm(
         bias,
     );
     #[cfg(not(target_arch = "aarch64"))]
-    scalar::depthwise_conv1d_tm_scalar(
+    dispatch!(scalar::depthwise_conv1d_tm_scalar(
         input_with_hist,
         output,
         frames,
@@ -323,7 +356,7 @@ pub fn depthwise_conv1d_tm(
         dilation,
         weights_tap_major,
         bias,
-    );
+    ));
 }
 
 /// Transposes `[ch, kernel]` depthwise weights into tap-major `[kernel, ch]`.
@@ -372,10 +405,58 @@ pub fn softplus(x: f32) -> f32 {
     }
 }
 
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn avx2_test_available() -> bool {
+    use std::io::Write;
+    if has_avx2_fma() {
+        return true;
+    }
+    // Write directly so the skip is visible even with libtest's default capture.
+    std::io::stderr()
+        .write_all(b"SKIP x86_64 kernel parity: requires AVX2 and FMA\n")
+        .unwrap();
+    false
+}
+
 #[cfg(test)]
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_fma_matches_portable_bits_with_tails() {
+        if !avx2_test_available() {
+            return;
+        }
+        let values = |len| (0..len).map(|i| ((i * 31 % 97) as f32 - 48.0) / 53.0).collect::<Vec<_>>();
+        let bit_patterns = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for dim in [1, 7, 8, 19, 35] {
+            let rows = 5;
+            let input = values(rows * dim);
+            let bias = values(dim);
+            let layer = PackedLinear::pack(&values(dim * dim), Some(&bias), dim, dim);
+            let mut expected = input.clone();
+            let mut got = input.clone();
+            for epilogue in [Epilogue::None, Epilogue::Silu] {
+                scalar::packed_linear_scalar(&layer, &input, rows, &mut expected, true, epilogue);
+                layer.forward(&input, rows, &mut got, true, epilogue);
+                assert_eq!(bit_patterns(&got), bit_patterns(&expected));
+            }
+
+            scalar::rmsnorm_unit_rows_scalar(&input, &mut expected, rows, dim, 1e-5);
+            rmsnorm_unit_rows(&input, &mut got, rows, dim, 1e-5);
+            assert_eq!(bit_patterns(&got), bit_patterns(&expected));
+
+            let history = values((rows + 4) * dim);
+            let weights = values(3 * dim);
+            scalar::depthwise_conv1d_tm_scalar(
+                &history, &mut expected, rows, dim, 3, 2, &weights, Some(&bias),
+            );
+            depthwise_conv1d_tm(&history, &mut got, rows, dim, 3, 2, &weights, Some(&bias));
+            assert_eq!(bit_patterns(&got), bit_patterns(&expected));
+        }
+    }
 
     #[test]
     fn packed_linear_matches_naive_on_non_multiple_of_8() {

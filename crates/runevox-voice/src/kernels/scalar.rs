@@ -12,6 +12,7 @@ fn apply_epilogue(v: f32, epilogue: Epilogue) -> f32 {
     }
 }
 
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(super) fn packed_linear_scalar(
     layer: &PackedLinear,
     input: &[f32],
@@ -57,6 +58,7 @@ pub(super) fn packed_linear_scalar(
     }
 }
 
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(super) fn rmsnorm_unit_rows_scalar(
     input: &[f32],
     output: &mut [f32],
@@ -80,6 +82,7 @@ pub(super) fn rmsnorm_unit_rows_scalar(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 pub(super) fn depthwise_conv1d_tm_scalar(
     input_with_hist: &[f32],
     output: &mut [f32],

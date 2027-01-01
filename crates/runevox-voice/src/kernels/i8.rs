@@ -1,9 +1,10 @@
 //! Symmetric `W8A8` (`Int8` weights x dynamic per-row `Int8` activations) packed linear kernels.
 //!
-//! Runtime dispatch on `AArch64`:
+//! Runtime dispatch on `AArch64` and `x86_64`:
 //! - `i8mm` (`smmla`): `2x8 x 8x2` INT8 matrix-multiply (`32` MACs/inst, Pixel 8/9/10).
 //! - `dotprod` (`vdotq_s32`): `4x4` INT8 dot-product (`16` MACs/inst, Pixel 6/7 & ARMv8.2+).
-//! - Portable scalar `i32` fallback on non-`AArch64` or older ARM64 CPUs (bit-identical integer sums!).
+//! - `AVX2` + FMA: sign-extend pairs of inputs and weights for eight parallel `vpmaddwd` sums.
+//! - Portable scalar `i32` fallback (bit-identical integer sums).
 
 use super::{Epilogue, silu_scalar};
 
@@ -14,6 +15,8 @@ enum I8Backend {
     I8mm,
     #[cfg(target_arch = "aarch64")]
     Dotprod,
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
     Scalar,
 }
 
@@ -27,6 +30,10 @@ impl I8Backend {
             if std::arch::is_aarch64_feature_detected!("dotprod") {
                 return Self::Dotprod;
             }
+        }
+        #[cfg(target_arch = "x86_64")]
+        if super::has_avx2_fma() {
+            return Self::Avx2;
         }
         Self::Scalar
     }
@@ -159,6 +166,19 @@ impl PackedLinearI8 {
                             let oc = tile * 4 + lane;
                             packed[base + lane * 4..base + lane * 4 + 4]
                                 .copy_from_slice(&weights_rm[oc * in_dim + kk * 4..oc * in_dim + kk * 4 + 4]);
+                        }
+                    }
+                }
+                packed
+            }
+            #[cfg(target_arch = "x86_64")]
+            I8Backend::Avx2 => {
+                // [out/8, k/2, 8 outputs, 2 weights] per 16-byte load.
+                let mut packed = Vec::with_capacity(weights_rm.len());
+                for tile in weights_rm.chunks_exact(8 * in_dim) {
+                    for k in (0..in_dim).step_by(2) {
+                        for row in tile.chunks_exact(in_dim) {
+                            packed.extend_from_slice(&row[k..k + 2]);
                         }
                     }
                 }
@@ -351,6 +371,15 @@ impl PackedLinearI8 {
                     );
                 }
             }
+            #[cfg(target_arch = "x86_64")]
+            I8Backend::Avx2 => {
+                // SAFETY: Avx2 is selected only when AVX2 and FMA were detected at runtime.
+                unsafe {
+                    gemm_w8a8_avx2(
+                        self, xq, xs, rows, output, accumulate, epilogue, eff_scales, eff_bias,
+                    );
+                }
+            }
             I8Backend::Scalar => {
                 gemm_w8a8_scalar(
                     self,
@@ -385,7 +414,7 @@ pub(crate) fn quantize_rows_i8(x: &[f32], xq: &mut [i8], xs: &mut [f32], rows: u
         unsafe { aarch64_i8::quantize_rows_i8_neon(x, xq, xs, rows, k) };
     }
     #[cfg(not(target_arch = "aarch64"))]
-    {
+    super::dispatch!({
         for r in 0..rows {
             let src = &x[r * k..(r + 1) * k];
             let max_abs = src.iter().fold(0.0_f32, |acc, &v| acc.max(v.abs()));
@@ -397,7 +426,7 @@ pub(crate) fn quantize_rows_i8(x: &[f32], xq: &mut [i8], xs: &mut [f32], rows: u
                 *d = (v * inv).round().clamp(-127.0_f32, 127.0_f32) as i8;
             }
         }
-    }
+    });
 }
 
 #[inline]
@@ -405,6 +434,65 @@ fn apply_epilogue_scalar(v: f32, epilogue: Epilogue) -> f32 {
     match epilogue {
         Epilogue::None => v,
         Epilogue::Silu => silu_scalar(v),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::cast_precision_loss, clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,fma")]
+fn gemm_w8a8_avx2(
+    layer: &PackedLinearI8,
+    xq: &[i8],
+    xs: &[f32],
+    rows: usize,
+    output: &mut [f32],
+    accumulate: bool,
+    epilogue: Epilogue,
+    eff_scales: &[f32],
+    eff_bias: Option<&[f32]>,
+) {
+    use core::arch::x86_64::{
+        _mm_loadu_si128, _mm_set1_epi16, _mm256_add_epi32, _mm256_cvtepi8_epi16,
+        _mm256_madd_epi16, _mm256_setzero_si256, _mm256_storeu_si256,
+    };
+    let k = layer.in_dim;
+    let n = layer.out_dim;
+    let scales = eff_scales.as_chunks::<8>().0;
+    let biases = eff_bias.map(|b| b.as_chunks::<8>().0);
+    for r in 0..rows {
+        let xr = &xq[r * k..(r + 1) * k];
+        let sr = xs[r];
+        let yr = &mut output[r * n..(r + 1) * n];
+        for (tile, dst) in yr.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            let wr = &layer.weights[tile * 8 * k..(tile + 1) * 8 * k];
+            // Broadcast each input pair across eight outputs. Sign-extend both
+            // operands so vpmaddwd forms exact i32 sums without saturation.
+            let mut acc = _mm256_setzero_si256();
+            for (x, w) in xr.as_chunks::<2>().0.iter().zip(wr.as_chunks::<16>().0) {
+                let pair = i16::from_le_bytes(x.map(i8::cast_unsigned));
+                let xv = _mm256_cvtepi8_epi16(_mm_set1_epi16(pair));
+                // SAFETY: w is exactly 16 bytes and the load permits unaligned addresses.
+                let wv = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(w.as_ptr().cast()) });
+                acc = _mm256_add_epi32(acc, _mm256_madd_epi16(xv, wv));
+            }
+            let mut sums = [0_i32; 8];
+            // SAFETY: sums has exactly 32 bytes and the store permits unaligned addresses.
+            unsafe { _mm256_storeu_si256(sums.as_mut_ptr().cast(), acc) };
+            for lane in 0..8 {
+                let mut val = (sums[lane] as f32) * (scales[tile][lane] * sr);
+                if let Some(bias) = biases {
+                    val += bias[tile][lane];
+                }
+                if accumulate {
+                    val += dst[lane];
+                }
+                dst[lane] = val;
+            }
+        }
+        // Keep transcendental calls out of the vectorized scale/bias loop.
+        if epilogue == Epilogue::Silu {
+            super::silu_inplace(yr);
+        }
     }
 }
 
@@ -814,6 +902,45 @@ mod tests {
     use super::*;
     use crate::kernels::PackedLinear;
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_w8a8_matches_portable_bits() {
+        if !crate::kernels::avx2_test_available() {
+            return;
+        }
+        let (rows, n) = (3, 24);
+        let scales: Vec<_> = (1..=n).map(|i| i as f32 / 977.0).collect();
+        let bias: Vec<_> = (0..n).map(|i| i as f32 / 31.0 - 0.5).collect();
+        for k in [8, 16, 24, 448] {
+            let weights: Vec<i8> = (i8::MIN..=i8::MAX).cycle().take(n * k).collect();
+            let fast = PackedLinearI8::pack_i8(&weights, &scales, None, n, k);
+            assert_eq!(fast.backend, I8Backend::Avx2);
+            let reference = PackedLinearI8::pack_i8_with_backend(
+                &weights, &scales, None, n, k, I8Backend::Scalar,
+            );
+            // Exactly representable scale 1.0, including halfway cases and both extrema.
+            let input = [-127.0, 127.0, -4.5, 0.5, 1.5, -0.5, 0.0, 23.3].repeat(rows * k / 8);
+            let quantized = [-127, 127, -5, 1, 2, -1, 0, 23].repeat(rows * k / 8);
+            let mut xq = vec![0_i8; rows * k];
+            let mut xs = vec![0.0_f32; rows];
+            for (accumulate, epilogue) in [(false, Epilogue::None), (true, Epilogue::Silu)] {
+                let mut expected = vec![0.375; rows * n];
+                let mut got = expected.clone();
+                reference.forward_quantized_override(
+                    &quantized, &[1.0; 3], rows, &mut expected, accumulate, epilogue, None, Some(&bias),
+                );
+                fast.forward_with_scratch_override(
+                    &input, rows, &mut got, accumulate, epilogue, &mut xq, &mut xs, None, Some(&bias),
+                );
+                assert_eq!(xq, quantized);
+                assert!(xs.iter().all(|s| s.to_bits() == 1.0_f32.to_bits()));
+                for (a, b) in got.iter().zip(&expected) {
+                    assert_eq!(a.to_bits(), b.to_bits(), "k={k}, epilogue={epilogue:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn w8a8_matches_fp32_and_backends_agree() {
         // Test both k % 16 == 0 (32, 48) and k % 16 == 8 (24: waveform head 2D ConvNeXt pw1)
@@ -828,6 +955,11 @@ mod tests {
             if std::arch::is_aarch64_feature_detected!("i8mm") {
                 backends.push(I8Backend::I8mm);
             }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        if crate::kernels::has_avx2_fma() {
+            backends.push(I8Backend::Avx2);
         }
 
         for &(out_dim, in_dim) in &[(48_usize, 24_usize), (24, 48), (48, 32)] {

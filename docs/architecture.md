@@ -121,13 +121,17 @@ UTF-8 text
   `Int32` accumulation across the 53 high-MAC / large pointwise and attention
   matrices (`25` in `Stage2PlannerV8`, `3` in the looped adapter, `17` in
   `UnifiedTrunkV8`, `8` in `WaveformHead44k`). Dispatches at load time to
-  ARMv8.6 `i8mm` (`smmla`), ARMv8.2 `dotprod` (`sdot`), or scalar fallback.
+  ARMv8.6 `i8mm` (`smmla`), ARMv8.2 `dotprod` (`sdot`), x86_64 AVX2
+  (`vpmaddwd` on sign-extended pairs), or scalar fallback.
 - **FP32 NEON & DSP kernels (`kernels/neon.rs`, `kernels/dsp_neon.rs`, `kernels/scalar.rs`)**:
   Hand-tuned `aarch64` NEON kernels for pre-packed 8-channel FP32 GEMMs, causal
   1D/2D depthwise convolutions, and 512-point / 256-point complex FFTs (used for
-  1024-point / 512-point real RFFT/iRFFT) with zero per-frame heap allocations;
-  scalar fallbacks agree within floating-point numerical tolerance on all other
-  architectures.
+  1024-point / 512-point real RFFT/iRFFT) with zero per-frame heap allocations.
+- **x86_64 runtime dispatch** requires both AVX2 and FMA for the accelerated
+  INT8 and FP32 paths. FP32 projections, unit RMSNorm, depthwise convolutions
+  and activation quantization reuse the portable loops compiled for those
+  features. They preserve the portable rounding and accumulation order.
+  Other x86_64 CPUs use the portable kernels.
 
 ## Android JNI Boundary (`crates/runevox-android/src/android/voice.rs`)
 

@@ -762,7 +762,7 @@ impl WaveformHead44k {
                         blk.df,
                     );
                     #[cfg(not(target_arch = "aarch64"))]
-                    {
+                    crate::kernels::dispatch!({
                         dw2d_c16_f513_scalar(
                             src0,
                             src1,
@@ -772,7 +772,7 @@ impl WaveformHead44k {
                             &mut st.dw2d_out,
                             blk.df,
                         );
-                    }
+                    });
 
                     // Shift ring buffer left by 1 subframe and append h2d_norm
                     let stride = N_BINS_44K * C_MID;
@@ -984,6 +984,8 @@ impl WaveformHead44k {
 
 #[cfg(not(target_arch = "aarch64"))]
 #[allow(clippy::similar_names)]
+#[allow(clippy::inline_always, reason = "inline the loop into the AVX2 + FMA target")]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
 fn dw2d_c16_f513_scalar(
     src0: &[f32],
     src1: &[f32],
@@ -996,8 +998,7 @@ fn dw2d_c16_f513_scalar(
     let f_pad = (3 * df).cast_signed();
     let srcs = [src0, src1, src2];
     for f in 0..N_BINS_44K {
-        let out = &mut dst[f * C_MID..(f + 1) * C_MID];
-        out.copy_from_slice(bias);
+        let mut out = *bias;
         for (tt, src) in srcs.iter().enumerate() {
             for ft in 0..7 {
                 let fs = f.cast_signed() + (ft * df).cast_signed() - f_pad;
@@ -1010,6 +1011,7 @@ fn dw2d_c16_f513_scalar(
                 }
             }
         }
+        dst[f * C_MID..(f + 1) * C_MID].copy_from_slice(&out);
     }
 }
 
@@ -1126,6 +1128,29 @@ impl WaveformHead44kState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn avx2_dw2d_matches_portable_bits_at_edges() {
+        if !crate::kernels::avx2_test_available() {
+            return;
+        }
+        let len = N_BINS_44K * C_MID;
+        let src: Vec<_> = (0..3 * len).map(|i| (i % 71) as f32 / 39.0 - 1.0).collect();
+        let mut expected = vec![0.0; len];
+        let mut got = vec![0.0; len];
+        for df in [1, 2, 4] {
+            let (s0, s1, s2) = (&src[..len], &src[len..2 * len], &src[2 * len..]);
+            let weights = &src[..21 * C_MID];
+            let bias = [0.125; C_MID];
+            dw2d_c16_f513_scalar(s0, s1, s2, weights, &bias, &mut expected, df);
+            crate::kernels::dispatch!(dw2d_c16_f513_scalar(s0, s1, s2, weights, &bias, &mut got, df));
+            for (a, b) in got.iter().zip(&expected) {
+                assert_eq!(a.to_bits(), b.to_bits(), "df={df}");
+            }
+        }
+    }
 
     #[test]
     #[allow(clippy::cast_precision_loss)]
