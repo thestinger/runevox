@@ -128,7 +128,7 @@ impl PlanNoise {
 /// Minimum native planner speaking-rate multiplier before Sonic absorbs the remainder.
 pub const NATIVE_SPEED_MIN: f32 = 0.5;
 /// Maximum native planner speaking-rate multiplier before Sonic absorbs the remainder.
-pub const NATIVE_SPEED_MAX: f32 = 2.5;
+pub const NATIVE_SPEED_MAX: f32 = 1.5;
 /// Minimum native planner pitch multiplier before Sonic absorbs the remainder.
 pub const NATIVE_PITCH_MIN: f32 = 0.70;
 /// Maximum native planner pitch multiplier before Sonic absorbs the remainder.
@@ -243,7 +243,7 @@ pub struct PlanOptions {
     pub prosody_temp: f32,
     /// Number of Euler ODE integration steps (qualified v8 default: `4`).
     pub flow_steps: usize,
-    /// Native planner speaking-rate multiplier (`1.0` = natural speed; clamped to `0.5..=2.5`).
+    /// Native planner speaking-rate multiplier (`1.0` = natural speed; clamped to `0.5..=1.5`).
     pub speed: f32,
     /// Native planner pitch multiplier (`1.0` = natural pitch; clamped to `0.70..=1.50`).
     pub pitch: f32,
@@ -811,7 +811,7 @@ pub(crate) fn build_frame_expansion_indices(durations: &[usize], num_frames: usi
     (phone_idx, timing)
 }
 
-/// Scales predicted fluent and pause-separator extra-frame budgets for native speech rate (`0.5..=2.5`).
+/// Scales predicted fluent and pause-separator extra-frame budgets for native speech rate (`0.5..=1.5`).
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -886,7 +886,7 @@ mod tests {
             compute_scaled_budgets(4, 0, 4, 0.0, 36.0, 2.0);
         assert_eq!(sep_only_base, 40);
         assert!(sep_only_lex.abs() < 1e-12);
-        assert!((sep_only_sep - 16.0).abs() < 1e-6);
+        assert!((sep_only_sep - (40.0 / 1.5 - 4.0)).abs() < 1e-6);
 
         let mut prev_frames = usize::MAX;
         for (speed, expected_ratio) in [
@@ -894,8 +894,9 @@ mod tests {
             (0.75, 0.75),
             (1.0, 1.0),
             (1.5, 1.5),
-            (2.0, 2.0),
-            (2.5, 2.5),
+            (1.55, 1.5),
+            (2.0, 1.5),
+            (6.0, 1.5),
         ] {
             let (el, es, base) = compute_scaled_budgets(p_len, 20, 4, 60.0, 12.0, speed);
             let durs = allocate_group_bounded_durations(&exp_dur, &is_stress, &is_sep, el, es);

@@ -13,10 +13,10 @@ UTF-8 text
                     └─▶ Stage2PlannerV8 (192d hybrid encoder + arithmetic duration expectation + 4-step Euler ProsodyFlow + 3-pass adapter)
                           ├─ plug-in .rvvoice FiLM/bias/EQ speaker conditioning (bound via SHA-256 checkpoint fingerprint)
                           ├─ request-scoped 2D stationary AR(1) baseline carry (when base_temp > 0) + mid-sentence rate EMA (unity coords)
-                          ├─ native speed (`0.5x–2.5x`) & formant-preserving pitch (`0.70x–1.50x`)
+                          ├─ native speed (`0.5x–1.5x`) & formant-preserving pitch (`0.70x–1.50x`)
                           └─▶ UnifiedTrunkV8 (`L=1` free input lookahead, 8× 256/448 causal ConvNeXt)
                                 └─▶ WaveformHead44k (`H1024Full513Slim`, 75%-overlap 1024/256 causal STFT harmonic-prior head)
-                                      └─▶ SonicProcessor (bypassed when residual speed error < 4% & residual pitch error < 0.1%)
+                                      └─▶ SonicProcessor (residual speed and pitch)
                                             └─▶ Measured quiet-tail pause top-up (clause/newline/sentence/paragraph)
                                                   └─▶ PCM16 LE callbacks (Android JNI)
 ```
@@ -72,18 +72,19 @@ UTF-8 text
   PCM via 75%-overlap 1024-point periodic-Hann inverse RFFT overlap-add
   (3-hop trailing flush emitting up to `768` samples).
 - **Native speed & pitch control**: Accepts the full Android TTS range
-  (`0.1×–6.0×` speech rate, `0.25×–4.0×` pitch). For rates in `[0.5, 2.5]`,
+  (`0.1×–6.0×` speech rate, `0.25×–4.0×` pitch). For rates in `[0.5, 1.5]`,
   duration budgets scale inversely with `speed` (compressing separator pauses
   slightly faster above `1.0×` to preserve lexical clarity while respecting
   per-phone bounds) before trunk generation. For pitches in `[0.70, 1.50]`, the
   planner keeps the trunk F0 conditioning contour at unity (`1.0×`) and scales
   only the harmonic oscillator frequency `f0_osc_hz` (clamped safely to
   `[50, 550]` Hz) so vocal-tract formants remain natural without chipmunk or
-  Darth-Vader distortion. `SonicProcessor` is bypassed whenever both
-  `|requested_speed / planner_effective_speed - 1.0| < 0.04` and
-  `|requested_pitch / planner_pitch - 1.0| < 0.001`; outside those native ranges
-  (or when duration clamping leaves `>= 4%` residual speed error), Sonic
-  transparently absorbs only the above-threshold remainder(s).
+  Darth-Vader distortion.
+  Above `1.5×`, `SonicProcessor` applies any remaining speedup relative to
+  the planner’s realized rate. For example, a `1.55×` request with a
+  `1.5×` plan uses a `1.033×` Sonic speedup. Otherwise, the threshold for
+  correcting duration rounding or clamping is `4%`. Residual pitch is
+  corrected independently at a threshold of `0.1%`.
 - **Streaming, continuity & chunking (`text_synth.rs`)**: Strips bounded
   Markdown `[label](url)` links once (`strip_markdown_links_mapped`, zero-alloc
   fast path when absent, preserving original byte offsets for word markers),
@@ -105,6 +106,13 @@ UTF-8 text
   chunk-schedule-invariant RMS quiet-tail tracker credits natural trailing
   silence on the emitted PCM and tops up only the positive deficit to
   speed-scaled clause/newline/sentence/paragraph targets.
+  The balanced schedule starts with `[3, 8]` acoustic frames for native
+  playback. When Sonic is active, it starts with `[5, 11, 8]` instead.
+  Five frames leave 1,792 samples after overlap-add priming, enough for
+  Sonic’s 1,356-sample window. Cumulative frame counts of 16, 24 and 40
+  target the Pixel 7a’s measured 4,430-sample `AudioTrack` minimum at
+  `2×`, `3×` and `6×`. Both ramps continue with 16-frame chunks.
+  Other schedules keep their caller-specified chunk sizes.
 
 ## SIMD & Quantized Kernels (`crates/runevox-voice/src/kernels/`)
 

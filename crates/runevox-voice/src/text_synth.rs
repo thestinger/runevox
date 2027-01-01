@@ -158,6 +158,15 @@ impl StreamingSession for VoiceSessionV8 {
     }
 }
 
+// Tolerate native frame rounding, but honor even small requested speedups
+// above the cap. A short plan can already be faster than the requested rate.
+#[cfg(feature = "frontend")]
+fn residual_sonic_speed(requested: f32, effective: f32) -> Option<f32> {
+    let residual = (requested / effective.max(1e-3)).clamp(0.05, 12.0);
+    let above_cap = requested > crate::planner::NATIVE_SPEED_MAX && residual > 1.0;
+    (above_cap || (residual - 1.0).abs() >= 0.04).then_some(residual)
+}
+
 /// Complete English text-to-speech synthesizer generic over a streaming voice session backend
 /// ([`VoiceSessionV8`] for `44.1 kHz` `RuneVox` v8).
 #[cfg(feature = "frontend")]
@@ -167,6 +176,7 @@ pub struct TextSynthesizer<S: StreamingSession> {
     pub(crate) tokenizer: PhoneTokenizer,
     session: S,
     schedule: ChunkSchedule,
+    sonic_schedule: Option<ChunkSchedule>,
     sonic: SonicProcessor,
     pcm_buf: Vec<f32>,
     timing: StreamTiming,
@@ -187,12 +197,21 @@ impl<S: StreamingSession> TextSynthesizer<S> {
         let timing = session.timing();
         let sonic = SonicProcessor::with_sample_rate(timing.sample_rate_hz)
             .map_err(|e| VoiceError::new(e.to_string()))?;
+        // At 44.1 kHz the first three frames leave only 768 samples after OLA,
+        // short of Sonic's 1,356-sample window. Five frames yield 1,792.
+        // Keep custom schedules intact and allocate the alternate ramp just once.
+        let sonic_schedule =
+            (schedule == ChunkSchedule::default_balanced()).then(|| ChunkSchedule {
+                ramp: vec![5, 11, 8],
+                steady: schedule.steady,
+            });
         let cap = timing.max_chunk_samples(schedule.max_chunk()) + timing.sub_hop_samples;
         Ok(Self {
             frontend,
             tokenizer: PhoneTokenizer::new(),
             session,
             schedule,
+            sonic_schedule,
             sonic,
             pcm_buf: Vec::with_capacity(cap),
             timing,
@@ -230,9 +249,9 @@ impl<S: StreamingSession> TextSynthesizer<S> {
 
     /// Streams mono native-rate FP32 PCM chunks for `text`, respecting `speed`, `pitch`, and `cancelled`.
     ///
-    /// Speech rates inside `0.5..=2.5` and pitches inside `0.70..=1.50` are applied natively
+    /// Speech rates inside `0.5..=1.5` and pitches inside `0.70..=1.50` are applied natively
     /// (two-contour formant-preserving pitch separation: unity pitch into trunk, scaled pitch into
-    /// harmonic oscillator). `SonicProcessor` runs only for out-of-band residual speed/pitch.
+    /// harmonic oscillator). `SonicProcessor` handles residual speed/pitch and large duration errors.
     ///
     /// # Errors
     ///
@@ -329,6 +348,7 @@ impl<S: StreamingSession> TextSynthesizer<S> {
             tokenizer,
             session,
             schedule,
+            sonic_schedule,
             sonic,
             pcm_buf,
             ..
@@ -462,14 +482,12 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                         return Ok(samples);
                     }
 
-                    let residual_speed = (req_speed / effective_speed.max(1e-3)).clamp(0.05, 12.0);
-                    let need_speed = (residual_speed - 1.0).abs() >= 0.04;
+                    let sonic_speed = residual_sonic_speed(req_speed, effective_speed);
                     let need_pitch = (residual_pitch - 1.0).abs() >= 0.001;
-                    let controls = if need_speed || need_pitch {
-                        let sonic_speed = if need_speed { residual_speed } else { 1.0 };
+                    let controls = if sonic_speed.is_some() || need_pitch {
                         let sonic_pitch = if need_pitch { residual_pitch } else { 1.0 };
                         sonic
-                            .configure(sonic_speed, sonic_pitch)
+                            .configure(sonic_speed.unwrap_or(1.0), sonic_pitch)
                             .map_err(|e| VoiceError::new(e.to_string()))?
                     } else {
                         false
@@ -489,7 +507,14 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     };
                     let mut sonic_ready: Vec<(u64, u32)> = Vec::new();
 
-                    while session.0.next_chunk(schedule, pcm_buf)? {
+                    let active_schedule: &ChunkSchedule = if controls {
+                        sonic_schedule.as_ref().unwrap_or(schedule)
+                    } else {
+                        schedule
+                    };
+                    while !cancelled.load(Ordering::Relaxed)
+                        && session.0.next_chunk(active_schedule, pcm_buf)?
+                    {
                         if cancelled.load(Ordering::Relaxed) {
                             return Ok(samples);
                         }
@@ -1163,6 +1188,19 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn sonic_preserves_small_speedups_above_the_native_cap() {
+        assert_eq!(residual_sonic_speed(1.5, 1.48), None);
+        assert_eq!(residual_sonic_speed(1.55, 1.56), None);
+        for requested in [1.51, 1.55, 1.6, 2.0, 3.0, 6.0] {
+            let residual = residual_sonic_speed(requested, 1.5).expect("speedup");
+            assert!((residual * 1.5 - requested).abs() < 1e-6);
+        }
+        assert!(residual_sonic_speed(1.5, 1.4).is_some());
+        assert!(residual_sonic_speed(0.4, 0.5).is_some());
+    }
+
     #[test]
     fn stream_timing_v8_constants_match_44k_geometry() {
         assert_eq!(StreamTiming::V8.sample_rate_hz, 44_100);
@@ -1699,6 +1737,9 @@ mod tests {
                 Ok(seen < 8192)
             })
             .expect("callback stop");
+        // An oversized second chunk would fail if cancellation from the first
+        // callback still let the synthesizer run another inference step.
+        synth_a.schedule.ramp[1] = usize::MAX;
         let cancel_mid = AtomicBool::new(false);
         synth_a
             .synthesize(multi, 1.0, 1.0, 101, opts, &cancel_mid, |_| {
@@ -1706,6 +1747,8 @@ mod tests {
                 Ok(true)
             })
             .expect("cancel mid");
+        assert!(cancel_mid.load(Ordering::Relaxed));
+        synth_a.schedule = ChunkSchedule::default_balanced();
         assert!(
             synth_a
                 .synthesize(multi, -1.0, 1.0, 102, opts, &cancel, |_| Ok(true))
@@ -1764,6 +1807,8 @@ mod tests {
         for &(sp, pi) in &[
             (0.5_f32, 0.85_f32),
             (1.0, 1.0),
+            (1.5, 1.0),
+            (1.55, 1.0),
             (1.6, 1.25),
             (2.5, 1.0),
             (3.5, 1.0),
@@ -2164,32 +2209,33 @@ mod tests {
         }
 
         let sonic_inv_prompt = "Hi, world, this is a test.";
-        let mut bal_pcm = Vec::new();
-        let mut bal_markers = Vec::new();
-        synth_a
-            .synthesize_with_markers(sonic_inv_prompt, 0.1, 0.25, 42, opts, &cancel, |c, ms| {
-                bal_pcm.extend_from_slice(c);
-                bal_markers.extend_from_slice(ms);
-                Ok(true)
-            })
-            .expect("bal sonic inv");
-        let mut low_pcm = Vec::new();
-        let mut low_markers = Vec::new();
-        synth_low
-            .synthesize_with_markers(sonic_inv_prompt, 0.1, 0.25, 42, opts, &cancel, |c, ms| {
-                low_pcm.extend_from_slice(c);
-                low_markers.extend_from_slice(ms);
-                Ok(true)
-            })
-            .expect("low sonic inv");
-        assert_eq!(
-            bal_pcm.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            low_pcm.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            "Sonic PCM must be bit-identical across ChunkSchedule"
-        );
-        assert_eq!(
-            bal_markers, low_markers,
-            "Sonic marker frames must be invariant across ChunkSchedule"
-        );
+        for (speed, pitch) in [(0.1, 0.25), (1.55, 1.0), (3.0, 1.0), (6.0, 1.0)] {
+            let render = |s: &mut VoiceSynthesizerV8| {
+                let mut pcm = Vec::new();
+                let mut markers = Vec::new();
+                s.synthesize_with_markers(
+                    sonic_inv_prompt,
+                    speed,
+                    pitch,
+                    42,
+                    opts,
+                    &cancel,
+                    |c, ms| {
+                        pcm.extend(c.iter().map(|v| v.to_bits()));
+                        markers.extend_from_slice(ms);
+                        Ok(true)
+                    },
+                )
+                .expect("Sonic schedule parity");
+                (pcm, markers)
+            };
+            let (bal_pcm, bal_markers) = render(&mut synth_a);
+            let (low_pcm, low_markers) = render(&mut synth_low);
+            assert_eq!(bal_pcm, low_pcm, "Sonic PCM changed at {speed}x");
+            assert_eq!(
+                bal_markers, low_markers,
+                "Sonic markers changed at {speed}x"
+            );
+        }
     }
 }

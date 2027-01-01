@@ -55,14 +55,14 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
   bit-exact single-phrase path), and chunk-schedule-invariant measured silence
   top-up across clause, newline, sentence, and paragraph boundaries (zero
   cross-request state leakage).
-- **Native planner speech-rate (`0.5×–2.5×`) and formant-preserving pitch
+- **Native planner speech-rate (`0.5×–1.5×`) and formant-preserving pitch
   (`0.70×–1.50×`) control** — scales duration budgets (with gentle separator
   compression above `1.0×`) and separates the unity-pitch trunk F0 contour from
   the pitch-scaled harmonic oscillator (`50–550 Hz`) so pitch shifts preserve
   natural vocal-tract formants with zero WSOLA artifacts. Sonic transparently
-  absorbs only residual rate/pitch beyond the native range (up to AOSP's full
-  `0.1×–6.0×` speed and `0.25×–4.0×` pitch) or when duration clamping leaves
-  `>= 4%` residual speed error.
+  handles the remaining speedup above `1.5×`, including small steps like
+  `1.55×`. It also corrects duration errors of at least `4%` and out-of-range
+  pitch, supporting `0.1×–6.0×` speed and `0.25×–4.0×` pitch.
 
 ## Workspace Layout
 

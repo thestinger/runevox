@@ -43,7 +43,8 @@ pub struct ChunkSchedule {
 impl ChunkSchedule {
     /// Default balanced schedule: `[3, 8]` ramp (`768` samples = `17.4 ms` first callback after
     /// `768`-sample OLA prime at `44.1 kHz`, then `4,096` samples = `92.9 ms`), then `16` frames
-    /// (`8,192` samples = `185.8 ms`) steady-state.
+    /// (`8,192` samples = `185.8 ms`) steady-state. When Sonic is active, the text synthesizer
+    /// uses a `[5, 11, 8]` ramp with the same steady-state size for this schedule.
     #[must_use]
     pub fn default_balanced() -> Self {
         Self {
