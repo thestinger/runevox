@@ -182,8 +182,10 @@ package repository-root `LICENSE` and `CREDITS` alongside the binary.
 
 ## License & Attribution
 
-RuneVox is released under the [MIT License](LICENSE). Third-party upstream
-notices, training and enrollment dataset provenance (Hi-Fi TTS OpenSLR 109 CC BY
-4.0, CSTR VCTK 0.92 CC BY 4.0, public-domain LJSpeech 1.1, Misaki Apache-2.0,
-CMUdict BSD-2-Clause, Brandeis MOT v1.11 / VOA Editorials, Open English WordNet
-2025), and linked crate notices are documented in [CREDITS](CREDITS).
+RuneVox, including its trained weights, is released under the [MIT
+License](LICENSE). The packed lexicon (`lexicon.bin`) remains under Apache-2.0.
+Third-party upstream notices, training and enrollment dataset provenance (Hi-Fi
+TTS OpenSLR 109 CC BY 4.0, CSTR VCTK 0.92 CC BY 4.0, public-domain LJSpeech
+1.1, Misaki Apache-2.0, CMUdict BSD-2-Clause, Brandeis MOT v1.11 / VOA
+Editorials, Open English WordNet 2025), and linked crate notices are documented
+in [CREDITS](CREDITS).
