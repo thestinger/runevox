@@ -14,12 +14,12 @@ default = ["voice"]
 voice = []
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.22.4"
-libc = "0.2.189"
+jni = "0.22.5"
+libc = "0.2.192"
 runevox-voice = { path = "../runevox-voice", features = ["frontend"] }
 
 [target.'cfg(all(unix, not(target_os = "android")))'.dev-dependencies]
-libc = "0.2.189"
+libc = "0.2.192"
 runevox-voice = { path = "../runevox-voice", features = ["frontend"] }
 
 [lints]

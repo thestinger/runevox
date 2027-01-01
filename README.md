@@ -22,7 +22,7 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
   Android shared library (`librunevox_android.so`: English TTS frontend +
   arbitrary-length G2P v2 + RuneVox v8 multi-voice runtime + Sonic residual
   pitch/rate processor + JNI bridge) strips to **1.16 MiB**
-  (`1,213,328` bytes) with zero external ML or BLAS dependencies.
+  (`1,214,728` bytes) with zero external ML or BLAS dependencies.
 - **Compact `W8A8` frozen base + 29.5 KiB plug-in voice packs** — eliminates
   the separate vocoder entirely:
   - `base-en-44k.runevox`: **5.20 MiB** (`5,449,024` bytes, 53 per-row
@@ -99,7 +99,7 @@ the Android asset directory containing `base-en-44k.runevox`, `lexicon.bin`,
 the workspace root.
 
 ```bash
-RUNEVOX_V8_TEST_DIR=/path/to/assets cargo +1.100.1 test \
+RUNEVOX_V8_TEST_DIR=/path/to/assets cargo +1.101.0 test \
   -p runevox-android -p runevox-voice --features runevox-voice/frontend \
   --lib --release --locked -- --ignored
 ```
@@ -164,12 +164,12 @@ cargo run --release -p runevox-runtime --bin runevox-verify-english -- \
 
 ### Build the stripped Android libraries (`arm64-v8a` and `x86_64`)
 
-Requires the Android NDK and Rust `1.100.1` (matching `CREDITS`) with the
+Requires the Android NDK and Rust `1.101.0` (matching `CREDITS`) with the
 `aarch64-linux-android` and `x86_64-linux-android` targets installed.
 
 ```bash
-rustup toolchain install 1.100.1 --target aarch64-linux-android,x86_64-linux-android
-ANDROID_NDK_ROOT=/path/to/ndk RUSTUP_TOOLCHAIN=1.100.1 ./android/build-native.sh ./out/jniLibs
+rustup toolchain install 1.101.0 --target aarch64-linux-android,x86_64-linux-android
+ANDROID_NDK_ROOT=/path/to/ndk RUSTUP_TOOLCHAIN=1.101.0 ./android/build-native.sh ./out/jniLibs
 ```
 
 Pass specific ABI names after the output directory (for example,

@@ -680,7 +680,7 @@ University of Edinburgh
 
 ## Rust Standard Library (`core` / `alloc` / `std`) and Unicode Data
 
-Source: [Rust `1.100.1` (`20ddd0171`)](https://github.com/rust-lang/rust/tree/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf)
+Source: [Rust `1.101.0` (`4fe83d837`)](https://github.com/rust-lang/rust/tree/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25)
 License: MIT OR Apache-2.0 (`library/core/src/unicode`: Unicode-3.0)
 
 - Statically linked into `librunevox_android.so` and host binaries built by
@@ -741,9 +741,9 @@ this copyright and permission notice appear with all copies of the Data
 Files or Software, or (b) this copyright and permission notice appear in
 associated Documentation.
 
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
-OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
 THIRD PARTY RIGHTS.
 
 IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
@@ -759,11 +759,141 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
+### Android standard library dependencies
+
+Rust's [library/Cargo.lock](https://github.com/rust-lang/rust/blob/4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25/library/Cargo.lock)
+pins the dependencies of the prebuilt Android standard library separately
+from RuneVox's `Cargo.lock`. The following crates share the same MIT
+permission and warranty text, reproduced once after their copyright notices.
+
+- [addr2line 0.27.1](https://crates.io/crates/addr2line/0.27.1) — Copyright (c) 2016-2018 The gimli Developers
+- [adler2 2.0.1](https://crates.io/crates/adler2/2.0.1)
+- [cfg-if 1.0.4](https://crates.io/crates/cfg-if/1.0.4) — Copyright (c) 2014 Alex Crichton
+- [gimli 0.34.0](https://crates.io/crates/gimli/0.34.0) — Copyright (c) 2015 The Rust Project Developers
+- [hashbrown 0.17.1](https://crates.io/crates/hashbrown/0.17.1) — Copyright (c) 2016 Amanieu d'Antras
+- [libc 0.2.191](https://crates.io/crates/libc/0.2.191) — Copyright (c) The Rust Project Developers
+- [object 0.39.1](https://crates.io/crates/object/0.39.1) — Copyright (c) 2015 The Gimli Developers
+- [rustc-demangle 0.1.28](https://crates.io/crates/rustc-demangle/0.1.28) — Copyright (c) 2014 Alex Crichton
+
+```text
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### `miniz_oxide` 0.9.1
+
+Source: [crates.io/crates/miniz_oxide/0.9.1](https://crates.io/crates/miniz_oxide/0.9.1) (`https://github.com/Frommi/miniz_oxide`)
+License: MIT OR Zlib OR Apache-2.0
+
+```text
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### `memchr` 2.8.3
+
+Source: [crates.io/crates/memchr/2.8.3](https://crates.io/crates/memchr/2.8.3) (`https://github.com/BurntSushi/memchr`)
+License: Unlicense OR MIT
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+```text
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+```
+
 ## Linked Rust Crate Notices (`librunevox_android.so`)
 
 Exact crate versions and registry checksums are pinned in `Cargo.lock`. The
 compiled Android shared library (`librunevox_android.so`) links the following
-12 runtime Rust crates (all MIT, Apache-2.0, or Unlicense). Where a crate is
+10 runtime Rust crates (all MIT or Apache-2.0). Where a crate is
 dual-licensed `MIT OR Apache-2.0`, its verbatim MIT notice is included below
 and the full Apache License 2.0 text appears above.
 
@@ -1033,9 +1163,9 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 ```
 
-### `libc` 0.2.189
+### `libc` 0.2.192
 
-Source: [crates.io/crates/libc/0.2.189](https://crates.io/crates/libc/0.2.189) (`https://github.com/rust-lang/libc`)
+Source: [crates.io/crates/libc/0.2.192](https://crates.io/crates/libc/0.2.192) (`https://github.com/rust-lang/libc`)
 License: MIT OR Apache-2.0
 
 ```text
@@ -1066,9 +1196,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### `jni` 0.22.4
+### `jni` 0.22.5
 
-Source: [crates.io/crates/jni/0.22.4](https://crates.io/crates/jni/0.22.4) (`https://github.com/jni-rs/jni-rs`)
+Source: [crates.io/crates/jni/0.22.5](https://crates.io/crates/jni/0.22.5) (`https://github.com/jni-rs/jni-rs`)
 License: MIT OR Apache-2.0
 
 ```text
@@ -1095,9 +1225,37 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `cfg-if` 1.0.4
+### `android_system_properties` 0.1.7
 
-Source: [crates.io/crates/cfg-if/1.0.4](https://crates.io/crates/cfg-if/1.0.4) (`https://github.com/rust-lang/cfg-if`)
+Source: [crates.io/crates/android_system_properties/0.1.7](https://crates.io/crates/android_system_properties/0.1.7) (`https://github.com/nical/android_system_properties`)
+License: MIT OR Apache-2.0
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2013 Nicolas Silva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### `cfg-if` 1.0.5
+
+Source: [crates.io/crates/cfg-if/1.0.5](https://crates.io/crates/cfg-if/1.0.5) (`https://github.com/rust-lang/cfg-if`)
 License: MIT OR Apache-2.0
 
 ```text
@@ -1128,124 +1286,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### `combine` 4.6.7
-
-Source: [crates.io/crates/combine/4.6.7](https://crates.io/crates/combine/4.6.7) (`https://github.com/Marwes/combine`)
-License: MIT
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Markus Westerlind
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
-
-### `bytes` 1.12.1
-
-Source: [crates.io/crates/bytes/1.12.1](https://crates.io/crates/bytes/1.12.1) (`https://github.com/tokio-rs/bytes`)
-License: MIT
-
-```text
-Copyright (c) 2018 Carl Lerche
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
-### `memchr` 2.8.3
-
-Source: [crates.io/crates/memchr/2.8.3](https://crates.io/crates/memchr/2.8.3) (`https://github.com/BurntSushi/memchr`)
-License: Unlicense OR MIT
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
-
-```text
-This is free and unencumbered software released into the public domain.
-
-Anyone is free to copy, modify, publish, use, compile, sell, or
-distribute this software, either in source code form or as a compiled
-binary, for any purpose, commercial or non-commercial, and by any
-means.
-
-In jurisdictions that recognize copyright laws, the author or authors
-of this software dedicate any and all copyright interest in the
-software to the public domain. We make this dedication for the benefit
-of the public at large and to the detriment of our heirs and
-successors. We intend this dedication to be an overt act of
-relinquishment in perpetuity of all present and future rights to this
-software under copyright law.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-For more information, please refer to <http://unlicense.org/>
-```
-
 ### `jni-sys` 0.4.1
 
 Source: [crates.io/crates/jni-sys/0.4.1](https://crates.io/crates/jni-sys/0.4.1) (`https://github.com/jni-rs/jni-sys`)
@@ -1273,9 +1313,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `log` 0.4.33
+### `log` 0.4.35
 
-Source: [crates.io/crates/log/0.4.33](https://crates.io/crates/log/0.4.33) (`https://github.com/rust-lang/log`)
+Source: [crates.io/crates/log/0.4.35](https://crates.io/crates/log/0.4.35) (`https://github.com/rust-lang/log`)
 License: MIT OR Apache-2.0
 
 ```text
@@ -1306,9 +1346,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### `simd_cesu8` 1.2.0
+### `simd_cesu8` 1.2.1
 
-Source: [crates.io/crates/simd_cesu8/1.2.0](https://crates.io/crates/simd_cesu8/1.2.0) (`https://github.com/seancroach/simd_cesu8`)
+Source: [crates.io/crates/simd_cesu8/1.2.1](https://crates.io/crates/simd_cesu8/1.2.1) (`https://github.com/seancroach/simd_cesu8`)
 License: Apache-2.0 OR MIT
 
 ```text
@@ -1364,9 +1404,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `thiserror` 2.0.20
+### `thiserror` 2.0.30
 
-Source: [crates.io/crates/thiserror/2.0.20](https://crates.io/crates/thiserror/2.0.20) (`https://github.com/dtolnay/thiserror`)
+Source: [crates.io/crates/thiserror/2.0.30](https://crates.io/crates/thiserror/2.0.30) (`https://github.com/dtolnay/thiserror`)
 License: MIT OR Apache-2.0
 
 ```text

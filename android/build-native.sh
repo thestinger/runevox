@@ -22,7 +22,7 @@ else
 fi
 readonly RAW_NDK_DIRECTORY="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
 readonly NDK_API_LEVEL=35
-readonly EXPECTED_RUST_VERSION="${RUNEVOX_RUST_VERSION:-1.100.1}"
+readonly EXPECTED_RUST_VERSION="${RUNEVOX_RUST_VERSION:-1.101.0}"
 # Check and build with the same compiler, including rustup directory overrides.
 readonly BUILD_RUSTC="${RUSTC:-${CARGO_BUILD_RUSTC:-rustc}}"
 
