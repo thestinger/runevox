@@ -1760,6 +1760,150 @@ mod tests {
     }
 
     #[test]
+    fn compact_international_phones_keep_digits_in_contact_labels() {
+        for text in [
+            "Call +16505550123.",
+            "SIM 1: +16505550123",
+            "1) +16505550123",
+            "SIM 2 - +16505550123",
+            "SIM 2 / +16505550123",
+            "Mobile 2 - +16505550123",
+            "Work 1 / +16505550123",
+            "Ext. 5 - +16505550123",
+            "Mobile: 2 - +16505550123",
+            "📱 2 - +16505550123",
+            "SIM card 2 - +16505550123",
+            "+16505550123 / 2 missed calls",
+            "Mobile - +16505550123",
+            "Mobile / +16505550123",
+            "+16505550123 / Mobile",
+            "+16505550123 / +442079460018",
+            "+16505550123 - 2 missed calls",
+            "+16505550123 - 3 minutes ago",
+            "+16505550123 - 1 minute ago",
+            "+16505550123 - 5 messages",
+            "+16505550123 - 2 hrs ago",
+            "+16505550123 - Mobile",
+            "+16505550123 3 minutes ago",
+            "+16505550123 2 missed calls",
+            "Save 10.5% - +16505550123",
+            "+16505550123 - 80% battery",
+            "+16505550123 / 10% off",
+            "url?id=foo / +16505550123",
+            "url?id=123 / +16505550123",
+            "10/12 / +16505550123",
+            "Page 2 +16505550123",
+            "+16505550123 +16505550123",
+        ] {
+            assert_eq!(
+                verbalized_words(text),
+                verbalized_words(&text.replace("+16505550123", "+1-650-555-0123")),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            verbalized_words("+442079460018"),
+            [
+                "plus", "four", "four", "two", "zero", "seven", "nine", "four", "six", "zero",
+                "zero", "one", "eight"
+            ]
+        );
+        for digits in ["3312345678", "442079460018", "491234567890123"] {
+            let mut words = verbalized_words(digits);
+            words.insert(0, "plus".to_owned());
+            assert_eq!(verbalized_words(&format!("+{digits}")), words);
+        }
+    }
+
+    #[test]
+    fn signed_quantities_and_equations_stay_numeric() {
+        // Compare against the equivalent negative expression so these stay
+        // numeric even if the rules for reading cardinals or units change.
+        for quantity in [
+            "+5",
+            "+100",
+            "+1,234",
+            "+10.5",
+            "+5°C",
+            "+5%",
+            "+5 to +10",
+            "+123456789",
+            "+01234567890",
+            "+1234567890123456",
+            "+16505550123.4",
+            "+16505550123 GB",
+            "+16505550123%",
+            "+16505550123 items",
+            "5 - +16505550123",
+            "+16505550123 - 5",
+            "x = +16505550123",
+            "+16505550123 * 2",
+            "+16505550123 / 1000",
+            "+16505550123 %",
+            "+16505550123 / 1000.",
+            "(+16505550123 / 1000)",
+            "+16505550123 / +1000",
+            "+16505550123 / 1000 = 16505550.123",
+            "x = 5 * +16505550123",
+            "+16505550123 %.",
+            "+16505550123 USD",
+            "USD +16505550123",
+            "(+16505550123 / -5).",
+            "x = 5 - +16505550123",
+            "+16505550123 - 15 = 16505550108",
+            "+16505550123 * +16505550123",
+            "x = +16505550123 / +442079460018",
+            "+16505550123 * 10%",
+            "x = 5% * +16505550123",
+            "+16505550123 * 20% = 3301110024.6",
+            "+16505550123 / 1000=16505550.123",
+            "x=5 - +16505550123",
+            "x=5% * +16505550123",
+            "+16505550123 - 10%",
+            "+16505550123 * $5",
+            "+16505550123 / 1000*2",
+            "5/1 * +16505550123",
+            "+16505550123 / 1000 * 12",
+            "10 * 5 - +16505550123",
+            "+16505550123 - 3 * 4",
+            "+16505550123 / -5 now",
+            "The result is +16505550123 / 1000. Done.",
+            "It was (+16505550123 / 1000). Next",
+        ] {
+            let negative = verbalized_words(&quantity.replace('+', "-"));
+            let positive = verbalized_words(quantity);
+            assert_eq!(
+                positive
+                    .iter()
+                    .map(|w| if w == "plus" { "minus" } else { w })
+                    .collect::<Vec<_>>(),
+                negative,
+                "{quantity}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_phone_matches_formatted_speech_with_one_source_marker()
+    -> Result<(), super::EnglishFrontendError> {
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())?;
+        let number = "+16505550123";
+        let aligned = fe.phonemize_checked_aligned_prestripped_with_cache(
+            number,
+            &mut G2pCache::new(),
+            None,
+        )?;
+        assert!(!aligned.hit_limit);
+        assert_ne!(aligned.phonemes, "");
+        assert_eq!(aligned.phonemes, fe.phonemize("+1-650-555-0123")?);
+        assert_eq!(aligned.anchors.len(), 1);
+        let marker = &aligned.anchors[0];
+        assert_eq!(&number[marker.byte_start..marker.byte_end], number);
+        Ok(())
+    }
+
+    #[test]
     fn android_real_world_signed_units_and_otp_normalization() {
         // Signed + numbers, currency, percentages, temperatures, and approximate ~ / ≈ prefixes
         assert_eq!(

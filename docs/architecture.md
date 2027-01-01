@@ -91,12 +91,18 @@ UTF-8 text
   splits sentences via `sentence_spans`, and pulls checked
   pieces with `take_next_phrase_piece` (`<= 150` UTF-16 units until an earlier
   piece actually emits audio, widening immediately to `<= 360` UTF-16 units for
-  continuations; on a `phonemize_checked_prestripped_with_cache` frontend safety
-  budget hit, a piece longer than `150` UTF-16 units first retries with a cap of
-  `150`, and subsequent retries halve the piece length down to a minimum cap of
-  `4`) before subdividing long phone sequences (preferring word boundaries
-  `SPACE_ID = 16`, up to 512 phones, falling back to a hard cut when no space
-  occurs within the limit). A stack-local `RequestProsody` carries
+  continuations). On a frontend budget hit, a piece longer than `150` UTF-16
+  units retries at `150`. Subsequent retries halve the limit down to `4`.
+  For a first piece over 192 phones the planner targets 128 phones until
+  audio starts. It then targets 224 when over 288 remain. A new continuation
+  piece must also exceed 192 phones per 150 UTF-16 units to trigger this
+  policy. Both streaming APIs use the nearest nonoverlapping source word
+  boundary after a space so expanded numbers stay together. To keep short
+  labels with their values, the planner prefers boundaries that leave at
+  least 48 phones on each side. It accepts a shorter piece only if no such
+  boundary fits and the input exceeds 512 phones. Without any source word
+  boundary in range, it uses the last space or cuts at the limit.
+  A stack-local `RequestProsody` carries
   stationary AR(1) whitened 2D phrase-baseline draws (`[mu_f0, rmed]`,
   `e_k = α_b ⊙ e_{k-1} + √(1 - α_b²) ⊙ ε_k`, `|α| <= 0.75`, halved on
   pitch for `?`/`!`, active when `base_temp > 0`; Android v8 defaults to

@@ -29,7 +29,10 @@ external Unicode table crates.
        on `EnglishFrontend` or `TextSynthesizer` selects April third instead.
        Both orders read `11/24/2026` and `24/11/2026` as November twenty-fourth.
      - Capitalized written month dates (`Nov. 24, 2026`),
-       12h/24h times (`9:42 AM`, `3:30`, `14:00`), and phone numbers (`+1 (202) 555-0100`).
+       12h/24h times (`9:42 AM`, `3:30`, `14:00`), and phone numbers
+       (`+1 (202) 555-0100`, `+12025550100`). A leading `+` and 10–15 digits
+       starting with a nonzero digit suggest a phone number outside arithmetic
+       and quantity contexts. North American numbers use 1–3–3–4 grouping.
      - IPv4/IPv6 (including trailing `::` and IPv4-mapped `::ffff:1.23.4.5`),
        dotted versions (`16.0.4`, `v2.1`), currency, percentages, units, signed
        and mixed vulgar fractions (`−½`, `1½`), dimensions, ordinals, decades,

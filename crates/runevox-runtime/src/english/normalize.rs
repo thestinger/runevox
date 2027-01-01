@@ -2456,6 +2456,15 @@ fn try_verbalize_phone(
     if !(7..=15).contains(&total_digits) {
         return None;
     }
+    verbalize_phone_groups(ctx, plus, &groups, src_idx);
+    if had_dot {
+        ctx.push_prosody('.', src_idx);
+    }
+    emit_trailing_punct(ctx, trail, src_idx);
+    Some(1)
+}
+
+fn verbalize_phone_groups(ctx: &mut EmitCtx<'_>, plus: bool, groups: &[&str], src_idx: usize) {
     if plus {
         ctx.push_word("plus", src_idx, JoinMode::Space);
     }
@@ -2465,11 +2474,6 @@ fn try_verbalize_phone(
         }
         verbalize_digits_individually(ctx, g, src_idx);
     }
-    if had_dot {
-        ctx.push_prosody('.', src_idx);
-    }
-    emit_trailing_punct(ctx, trail, src_idx);
-    Some(1)
 }
 
 fn parse_paren_area_code(raw: &str) -> Option<&str> {
@@ -3199,6 +3203,108 @@ fn has_emergency_call_context(
     false
 }
 
+fn compact_phone_digits(core: &str) -> Option<&str> {
+    let digits = core.strip_prefix('+')?;
+    ((10..=15).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(digits)
+}
+
+fn number_context_core(raw: &str) -> &str {
+    // The sentence period may be inside or outside a closing parenthesis.
+    strip_wrappers(raw.trim_end_matches('.'))
+        .1
+        .trim_end_matches('.')
+}
+
+fn has_numeric_operand(op: &SourceChunk, other: &SourceChunk, label: Option<&SourceChunk>) -> bool {
+    if !matches!(op.text.as_str(), "-" | "/" | "*" | "^") {
+        return false;
+    }
+    // In "x=5 * ..." or "... / 1000=y", only the side facing the
+    // operator is the operand. A URL query is not an equation.
+    let token = number_context_core(&other.text);
+    if token.contains('?') {
+        return false;
+    }
+    let adjacent = if other.orig_start < op.orig_start {
+        token.rsplit_once(is_math_operator_char).map(|(_, rhs)| rhs)
+    } else {
+        token.split_once(is_math_operator_char).map(|(lhs, _)| lhs)
+    };
+    let operand = adjacent.map_or(token, number_context_core);
+    let percentage = operand.strip_suffix(['%', '‰']);
+    let explicit = matches!(op.text.as_str(), "*" | "^");
+    if !is_valid_number_str(percentage.unwrap_or(operand)) {
+        if let Some(amount) = operand.strip_prefix(['$', '£', '€', '¥', '₹']) {
+            return is_valid_number_str(amount);
+        }
+        // Require numbers on both sides of a compact expression. A date
+        // like 10/12 can itself be a label next to a slash or dash.
+        let binary = |c| matches!(c, '+' | '*' | '^') || (explicit && matches!(c, '-' | '/'));
+        return operand
+            .split_once(binary)
+            .is_some_and(|(a, b)| is_valid_number_str(a) && is_valid_number_str(b));
+    }
+    // A slash or dash can separate a phone from another phone or a label
+    // ("Ext. 5", "2 missed calls", "80% battery"). Equations take precedence.
+    let label = label.map(|c| number_context_core(&c.text));
+    if explicit
+        || adjacent.is_some()
+        || label.is_some_and(|s| {
+            matches!(s, "+" | "-" | "*" | "/" | "^" | "%")
+                || s.chars().any(is_math_operator_char)
+                || currency_info(s).is_some()
+        })
+    {
+        return true;
+    }
+    if compact_phone_digits(operand).is_some() {
+        return false;
+    }
+    label.is_none() || (percentage.is_none() && !operand.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// Contacts can supply a single international number with no separators.
+fn try_verbalize_compact_phone(
+    ctx: &mut EmitCtx<'_>,
+    core: &str,
+    chunks: &[SourceChunk],
+    next: Option<&str>,
+    src_idx: usize,
+) -> bool {
+    let Some(digits) = compact_phone_digits(core) else {
+        return false;
+    };
+    let left = &chunks[..src_idx];
+    let right = &chunks[src_idx + 1..];
+    let eq = equation_context(chunks, src_idx);
+    if eq.prev_chunk_math_op
+        || eq.next_chunk_math_op
+        || left
+            .last()
+            .is_some_and(|c| currency_info(number_context_core(&c.text)).is_some())
+        || next
+            .map(number_context_core)
+            .is_some_and(|s| s == "%" || currency_info(s).is_some())
+        || next_chunk_is_count_noun(next)
+        || matches!(left, [before @ .., lhs, op] if has_numeric_operand(op, lhs, before.last()))
+        || matches!(right, [op, rhs, after @ ..] if has_numeric_operand(
+            op, rhs, after.first().filter(|_| !ends_sentence_or_clause(&rhs.text))))
+    {
+        return false;
+    }
+    if digits.len() == 11 && digits.starts_with('1') {
+        // Match +1-650-555-0123. Other country codes have variable lengths.
+        let groups = [&digits[..1], &digits[1..4], &digits[4..7], &digits[7..]];
+        verbalize_phone_groups(ctx, true, &groups, src_idx);
+    } else {
+        verbalize_phone_groups(ctx, true, &[digits], src_idx);
+    }
+    true
+}
+
 fn try_verbalize_number(
     ctx: &mut EmitCtx<'_>,
     core: &str,
@@ -3274,6 +3380,10 @@ fn try_verbalize_number(
     } else {
         next_chunk
     };
+    // Units, currencies, percentages and ranges have already been handled.
+    if try_verbalize_compact_phone(ctx, core, chunks, next_modifies_num, src_idx) {
+        return true;
+    }
     // Code cue (`PIN 482910`, `code is 123456`, `Code : 482917`) or emergency `911` or leading zero (`007`) or >9 bare digits
     if !core.contains(',')
         && !core.contains('.')

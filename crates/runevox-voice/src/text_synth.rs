@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 #[cfg(feature = "frontend")]
 use std::error::Error;
-#[cfg(any(feature = "frontend", test))]
+#[cfg(feature = "frontend")]
 use std::ops::Range;
 #[cfg(feature = "frontend")]
 use std::sync::Arc;
@@ -242,14 +242,8 @@ impl<S: StreamingSession> TextSynthesizer<S> {
     /// Returns frontend phonemization errors or out-of-range ID errors.
     pub fn text_to_phone_ids(&mut self, phrase: &str) -> Result<Vec<u16>, VoiceError> {
         let mut g2p_cache = G2pCache::new();
-        Self::encode_phrase_ids(
-            &mut self.frontend,
-            self.tokenizer,
-            phrase,
-            &mut g2p_cache,
-            true,
-        )
-        .map(|(ids, _)| ids)
+        Self::encode_phrase_ids(&mut self.frontend, self.tokenizer, phrase, &mut g2p_cache)
+            .map(|(ids, _)| ids)
     }
 
     /// Streams mono native-rate FP32 PCM chunks for `text`, respecting `speed`, `pitch`, and `cancelled`.
@@ -350,7 +344,6 @@ impl<S: StreamingSession> TextSynthesizer<S> {
         // panic so request-specific plans never outlive `synthesize` (output isolation is exact).
         let Self {
             frontend,
-            tokenizer,
             session,
             schedule,
             sonic_schedule,
@@ -383,31 +376,19 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     limit_utf16,
                     sentence.boundary_after,
                     &mut |phrase| {
-                        if track_markers {
-                            let phrase_stripped_offset =
-                                phrase.as_ptr() as usize - stripped_base_ptr;
-                            debug_assert!(
-                                phrase_stripped_offset + phrase.len() <= stripped_text.len()
-                            );
-                            let (ids, anchors, hit) = Self::encode_phrase_ids_aligned(
-                                frontend,
-                                *tokenizer,
-                                phrase,
-                                &mut g2p_cache,
-                                phrase_stripped_offset,
-                                &link_map,
-                            )?;
-                            accepted_anchors = anchors;
-                            Ok((ids, hit))
-                        } else {
-                            Self::encode_phrase_ids(
-                                frontend,
-                                *tokenizer,
-                                phrase,
-                                &mut g2p_cache,
-                                false,
-                            )
-                        }
+                        // Source anchors also determine plan boundaries. Both streaming APIs
+                        // must make the same cuts, even when the caller discards markers.
+                        let phrase_stripped_offset = phrase.as_ptr() as usize - stripped_base_ptr;
+                        debug_assert!(phrase_stripped_offset + phrase.len() <= stripped_text.len());
+                        let (ids, anchors, hit) = Self::encode_phrase_ids_aligned(
+                            frontend,
+                            phrase,
+                            &mut g2p_cache,
+                            phrase_stripped_offset,
+                            &link_map,
+                        )?;
+                        accepted_anchors = anchors;
+                        Ok::<_, VoiceError>((ids, hit))
                     },
                 )?
                 else {
@@ -423,7 +404,12 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     }
                     continue;
                 }
-                let chunk_ranges = split_phone_chunk_ranges(&ids, MAX_PHONES);
+                let chunk_ranges = split_phone_chunk_ranges(
+                    &ids,
+                    &accepted_anchors,
+                    span.text,
+                    !emitted_any_phrase,
+                );
                 let last_sub = chunk_ranges.len().saturating_sub(1);
                 let current_span_idx = span_idx;
                 span_idx = span_idx.wrapping_add(1);
@@ -633,14 +619,10 @@ impl<S: StreamingSession> TextSynthesizer<S> {
         tokenizer: PhoneTokenizer,
         phrase: &str,
         g2p_cache: &mut G2pCache,
-        strip_links: bool,
     ) -> Result<(Vec<u16>, bool), VoiceError> {
-        let outcome = if strip_links {
-            frontend.phonemize_checked_with_cache(phrase, g2p_cache)
-        } else {
-            frontend.phonemize_checked_prestripped_with_cache(phrase, g2p_cache)
-        }
-        .map_err(|e| VoiceError::new(e.to_string()))?;
+        let outcome = frontend
+            .phonemize_checked_with_cache(phrase, g2p_cache)
+            .map_err(|e| VoiceError::new(e.to_string()))?;
         let raw_ids = tokenizer.encode(&outcome.phonemes);
         let mut ids = Vec::with_capacity(raw_ids.len());
         let max_id = i64::try_from(VOCAB_SIZE).unwrap_or(i64::MAX);
@@ -656,7 +638,6 @@ impl<S: StreamingSession> TextSynthesizer<S> {
     #[allow(clippy::type_complexity)]
     fn encode_phrase_ids_aligned(
         frontend: &mut EnglishFrontend,
-        _tokenizer: PhoneTokenizer,
         phrase: &str,
         g2p_cache: &mut G2pCache,
         phrase_stripped_offset: usize,
@@ -1159,25 +1140,72 @@ pub(crate) fn emit_pause_silence_for(
     Ok(true)
 }
 
-/// Splits a phone-ID sequence exceeding `max_len` into bounded index ranges, preferring spaces (`16`).
 #[cfg(any(feature = "frontend", test))]
-pub(crate) fn split_phone_chunk_ranges(ids: &[u16], max_len: usize) -> Vec<Range<usize>> {
-    const SPACE_ID: u16 = 16;
-    let limit = max_len.max(1);
+const SPACE_ID: u16 = 16;
+
+/// Hard planner limit, including for one indivisible source token.
+#[cfg(any(feature = "frontend", test))]
+fn bounded_phone_chunk_len(ids: &[u16], limit: usize) -> usize {
+    if ids.len() <= limit {
+        return ids.len();
+    }
+    ids[..limit]
+        .iter()
+        .rposition(|&p| p == SPACE_ID)
+        .map_or(limit, |pos| pos + 1)
+}
+
+/// Numbers can expand to many more phones than the UTF-16 phrase budget suggests.
+/// Start audio with a shorter plan, then keep more context in subsequent plans.
+#[cfg(feature = "frontend")]
+fn split_phone_chunk_ranges(
+    ids: &[u16],
+    anchors: &[PhoneAnchor],
+    text: &str,
+    first: bool,
+) -> Vec<Range<usize>> {
+    const FIRST_THRESHOLD: usize = 192;
+    const CONTINUATION_THRESHOLD: usize = 288;
+    const MIN_SOFT_CHUNK: usize = 48;
+
+    // Ordinary continuation phrases can reach 360 UTF-16 units. Require at least
+    // the expansion ratio that would trigger a cut in a full first phrase.
+    let expanded = first
+        || (ids.len() > CONTINUATION_THRESHOLD
+            && ids.len() * MAX_FIRST_PHRASE_UTF16 > text.encode_utf16().count() * FIRST_THRESHOLD);
     let mut ranges = Vec::new();
-    let mut offset = 0_usize;
-    while offset < ids.len() {
-        let rem = &ids[offset..];
-        if rem.len() <= limit {
-            ranges.push(offset..ids.len());
-            break;
-        }
-        let split = rem[..limit]
-            .iter()
-            .rposition(|&p| p == SPACE_ID)
-            .map_or(limit, |pos| pos + 1);
-        ranges.push(offset..offset + split);
-        offset += split;
+    let mut start = 0;
+    while start < ids.len() {
+        let (threshold, target) = if first && start == 0 {
+            (FIRST_THRESHOLD, 128)
+        } else {
+            (CONTINUATION_THRESHOLD, 224)
+        };
+        let remaining = &ids[start..];
+        let cut = if expanded && remaining.len() > threshold {
+            let too_short = |cut: usize| (cut - start).min(ids.len() - cut) < MIN_SOFT_CHUNK;
+            // An internal space in "one hundred dollars" isn't a source word break.
+            // Keep the separator on the left and the next marker on the right.
+            anchors
+                .windows(2)
+                .take_while(|pair| pair[1].phone_idx <= start + MAX_PHONES)
+                .filter_map(|pair| {
+                    let cut = pair[1].phone_idx;
+                    (cut > start
+                        && ids[cut - 1] == SPACE_ID
+                        && pair[0].orig_end <= pair[1].orig_start)
+                        .then_some(cut)
+                })
+                // A short label like "Hash" can finish playing before the next
+                // plan is ready. Only isolate it if no longer cut fits the limit.
+                .min_by_key(|&cut| (too_short(cut), cut.abs_diff(start + target)))
+                .filter(|&cut| remaining.len() > MAX_PHONES || !too_short(cut))
+        } else {
+            None
+        };
+        let end = cut.unwrap_or_else(|| start + bounded_phone_chunk_len(remaining, MAX_PHONES));
+        ranges.push(start..end);
+        start = end;
     }
     ranges
 }
@@ -1185,13 +1213,6 @@ pub(crate) fn split_phone_chunk_ranges(ids: &[u16], max_len: usize) -> Vec<Range
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn split_phone_chunks(ids: &[u16], max_len: usize) -> Vec<&[u16]> {
-        split_phone_chunk_ranges(ids, max_len)
-            .into_iter()
-            .map(|r| &ids[r])
-            .collect()
-    }
 
     #[cfg(feature = "frontend")]
     #[test]
@@ -1220,21 +1241,75 @@ mod tests {
 
     #[test]
     fn phone_chunk_splitting_respects_word_boundaries_and_limit() {
-        let short = [50, 156, 25, 4];
-        assert_eq!(split_phone_chunks(&short, 512), vec![&short[..]]);
-
-        let with_space = [50, 51, 52, 16, 60, 61, 62, 63];
+        assert_eq!(bounded_phone_chunk_len(&[50, 156, 25, 4], 512), 4);
         assert_eq!(
-            split_phone_chunks(&with_space, 6),
-            vec![&with_space[..4], &with_space[4..]]
+            bounded_phone_chunk_len(&[50, 51, 52, 16, 60, 61, 62, 63], 6),
+            4
         );
+        assert_eq!(bounded_phone_chunk_len(&[50; 11], 4), 4);
+    }
 
-        let dense = [50; 11];
-        let parts = split_phone_chunks(&dense, 4);
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0].len(), 4);
-        assert_eq!(parts[1].len(), 4);
-        assert_eq!(parts[2].len(), 3);
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn dense_plans_keep_source_words_and_ordinary_prose_intact() {
+        let mut ids = [50; 600];
+        let anchors = [(0, 0), (96, 6), (128, 6), (129, 12), (320, 18), (540, 24)].map(
+            |(phone_idx, orig_start)| PhoneAnchor {
+                phone_idx,
+                orig_start,
+                orig_end: orig_start + 5,
+            },
+        );
+        // 128 overlaps the previous source word and 129 has no preceding space.
+        for cut in [96, 128, 320, 540] {
+            ids[cut - 1] = SPACE_ID;
+        }
+        let split = |len, text: &str, first| {
+            let valid = anchors.partition_point(|a| a.phone_idx < len);
+            split_phone_chunk_ranges(&ids[..len], &anchors[..valid], text, first)
+        };
+        let dense = "$1.23 ".repeat(6);
+        assert_eq!(split(192, &dense, true).len(), 1);
+        assert_eq!(split(193, &dense, true), [0..96, 96..193]);
+        assert_eq!(split(600, &dense, true), [0..96, 96..320, 320..600]);
+        assert_eq!(split(288, &dense, false).len(), 1);
+        assert_eq!(split(289, &dense, false), [0..96, 96..289]);
+        assert_eq!(split(328, &"word ".repeat(70), false).len(), 1);
+        assert_eq!(
+            split_phone_chunk_ranges(&ids, &[], "1234", true),
+            [0..320, 320..600]
+        );
+        assert_eq!(
+            split_phone_chunk_ranges(&[50; 1100], &[], "1234", true),
+            [0..512, 512..1024, 1024..1100]
+        );
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn keep_short_labels_with_long_values_unless_the_planner_limit_requires_a_cut() {
+        let mut ids = [50; 568];
+        ids[4] = SPACE_ID;
+        ids[286] = SPACE_ID;
+        let anchors = [0, 5, 287].map(|phone_idx| PhoneAnchor {
+            phone_idx,
+            orig_start: phone_idx,
+            orig_end: phone_idx + 1,
+        });
+        assert_eq!(
+            split_phone_chunk_ranges(&ids[..293], &anchors, "Hash ... end", true).len(),
+            1
+        );
+        assert_eq!(
+            split_phone_chunk_ranges(&ids[..514], &anchors[..2], "Hash ...", true),
+            [0..5, 5..514]
+        );
+        // With two long values the later boundary fits, even though the
+        // label is closer to the target and the input exceeds MAX_PHONES.
+        assert_eq!(
+            split_phone_chunk_ranges(&ids, &anchors, "Hash ... ...", true),
+            [0..287, 287..568]
+        );
     }
 
     #[test]
@@ -2024,7 +2099,6 @@ mod tests {
             synth_a.tokenizer,
             &oov_line,
             &mut g2p_cache,
-            true,
         )
         .expect("oov_line");
         assert!(hit_g2p, "22 OOV names in one span must report hit_limit");
@@ -2036,7 +2110,6 @@ mod tests {
             synth_a.tokenizer,
             p1.text,
             &mut g2p_cache,
-            true,
         )
         .expect("oov p1");
         let (_, hit_p2) = VoiceSynthesizerV8::encode_phrase_ids(
@@ -2044,7 +2117,6 @@ mod tests {
             synth_a.tokenizer,
             rem1.trim(),
             &mut g2p_cache,
-            true,
         )
         .expect("oov p2");
         assert!(
@@ -2062,7 +2134,6 @@ mod tests {
             synth_a.tokenizer,
             &dense_continuation,
             &mut g2p_cache,
-            true,
         )
         .expect("phonemize dense continuation");
         assert!(hit_dense, "dense emoji continuation must report hit_limit");
@@ -2079,7 +2150,6 @@ mod tests {
             synth_a.tokenizer,
             last_piece,
             &mut g2p_cache,
-            true,
         )
         .expect("phonemize last resplit piece");
         assert!(
@@ -2133,7 +2203,12 @@ mod tests {
 
         // 8. Word-range markers: bit-exact PCM parity vs `synthesize`, exact original substrings,
         //    monotonic frames within emitted chunks across native speed/pitch and Sonic extremes.
+        let prices = concat!(
+            "$1,234.56 $2,345.67 $3,456.78 $4,567.89 ",
+            "$5,678.90 $6,789.01 $7,890.12 $8,901.23"
+        );
         let marker_cases = [
+            (prices, 3.0_f32, 1.0_f32),
             (
                 "Open [Help](https://example.org/a(b)c). Hello,world! 🔔cafe\u{0301} on Nov. 24, 2026 at 9:42 AM. Ready?",
                 1.0_f32,
@@ -2205,6 +2280,14 @@ mod tests {
                 }
                 prev_frame = m.frame;
                 prev_start = m.byte_start;
+            }
+            if prompt == prices {
+                assert!(
+                    all_markers
+                        .iter()
+                        .map(|m| &prompt[m.byte_start..m.byte_end])
+                        .eq(prices.split_whitespace())
+                );
             }
             if prompt.contains("Nov. 24, 2026") {
                 let toks: Vec<&str> = all_markers

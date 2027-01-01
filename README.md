@@ -22,7 +22,7 @@ Android (built for GrapheneOS Speech Services) and desktop hosts.
   Android shared library (`librunevox_android.so`: English TTS frontend +
   arbitrary-length G2P v2 + RuneVox v8 multi-voice runtime + Sonic residual
   pitch/rate processor + JNI bridge) strips to **1.16 MiB**
-  (`1,214,728` bytes) with zero external ML or BLAS dependencies.
+  (`1,217,672` bytes) with zero external ML or BLAS dependencies.
 - **Compact `W8A8` frozen base + 29.5 KiB plug-in voice packs** — eliminates
   the separate vocoder entirely:
   - `base-en-44k.runevox`: **5.20 MiB** (`5,449,024` bytes, 53 per-row
