@@ -21,6 +21,7 @@ use runevox_runtime::{
 #[cfg(feature = "frontend")]
 use crate::planner::{
     ContinuityStep, MAX_PHONES, PhrasePlan, PlanNoise, PlanOptions, RequestProsody,
+    STRESS_PRIMARY_ID, STRESS_SECONDARY_ID, is_sonorant,
 };
 #[cfg(feature = "frontend")]
 use crate::schema::VOCAB_SIZE;
@@ -333,6 +334,7 @@ impl<S: StreamingSession> TextSynthesizer<S> {
         let mut g2p_cache = G2pCache::new();
         let mut prosody = RequestProsody::new();
         let mut quiet_tail = QuietTailTracker::with_block_samples(timing.quiet_block_samples());
+        let mut pauses = Vec::new();
         let mut pending_boundary: Option<PhraseBoundary> = None;
         let mut emitted_any_phrase = false;
         let mut samples = 0usize;
@@ -453,6 +455,7 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                         prev_boundary.unwrap_or(PhraseBoundary::End),
                         chunk_ids,
                     );
+                    let mut native_samples = 0;
                     let (effective_speed, mut pending_markers, mut tail) = {
                         let plan = session.0.begin_with_continuity(
                             chunk_ids,
@@ -460,6 +463,13 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                             noise,
                             Some((&mut prosody, step)),
                         )?;
+                        PauseFade::collect(
+                            chunk_ids,
+                            &plan.durations,
+                            &plan.v_hard,
+                            timing,
+                            &mut pauses,
+                        );
                         let pending = if track_markers {
                             build_pending_markers(
                                 &accepted_anchors,
@@ -525,6 +535,8 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                         if cancelled.load(Ordering::Relaxed) {
                             return Ok(samples);
                         }
+                        PauseFade::apply(&pauses, timing, native_samples, pcm_buf);
+                        native_samples += pcm_buf.len();
                         // Trim at the native sample boundary. Sonic then maps all real
                         // word markers through exactly the samples it receives.
                         if let Some(tail) = &mut tail {
@@ -1198,6 +1210,115 @@ fn append_implied_period(ids: &mut Vec<u16>, ranges: &mut Vec<Range<usize>>) -> 
     true
 }
 
+/// The model can breathe during a punctuation pause. Fade the rendered samples
+/// so the punctuation still shapes the surrounding speech and its timing.
+#[cfg(feature = "frontend")]
+struct PauseFade {
+    start: usize,
+    /// Reopen for the next word, unless this pause ends the plan.
+    end: Option<usize>,
+    sonorant: bool,
+}
+
+#[cfg(feature = "frontend")]
+impl PauseFade {
+    fn collect(
+        phones: &[u16],
+        durations: &[usize],
+        voiced: &[f32],
+        timing: StreamTiming,
+        out: &mut Vec<Self>,
+    ) {
+        out.clear();
+        let (mut i, mut frame) = (0, 0);
+        let mut previous = None;
+        while i < phones.len() {
+            let id = phones[i];
+            if !(1..=SPACE_ID).contains(&id) {
+                if !matches!(id, STRESS_PRIMARY_ID | STRESS_SECONDARY_ID) {
+                    previous = Some((id, durations[i]));
+                }
+                frame += durations[i];
+                i += 1;
+                continue;
+            }
+
+            // Quotes and spaces can share a pause, but never trigger one alone.
+            let first = frame;
+            let mut pause = false;
+            while i < phones.len() && (1..=SPACE_ID).contains(&phones[i]) {
+                pause |= phones[i] <= 10;
+                frame += durations[i];
+                i += 1;
+            }
+            let last = previous.take();
+            if !pause {
+                continue;
+            }
+
+            // Voicing can spill into either edge of the pause.
+            let mask = &voiced[first..frame];
+            let tail = mask.iter().take_while(|&&v| v > 0.5).count();
+            if tail == mask.len() {
+                continue;
+            }
+            let lead = mask.iter().rev().take_while(|&&v| v > 0.5).count();
+            let sonorant = last.is_none_or(|(phone, _)| is_sonorant(phone));
+            // A final sonorant can devoice early, leaving an exhale on the
+            // phone itself. Protect at least the first half of the phone.
+            let mut start = first + tail;
+            if sonorant
+                && tail == 0
+                && let Some((_, duration)) = last
+            {
+                let limit = 5.min(duration / 2);
+                start -= voiced[first - limit..first]
+                    .iter()
+                    .rev()
+                    .take_while(|&&v| v <= 0.5)
+                    .count();
+            }
+            out.push(Self {
+                start: start * timing.hop_samples,
+                end: (i < phones.len()).then_some((frame - lead) * timing.hop_samples),
+                sonorant,
+            });
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn apply(pauses: &[Self], timing: StreamTiming, first_sample: usize, pcm: &mut [f32]) {
+        let samples_per_ms = timing.sample_rate_hz as f32 / 1_000.0;
+        let stop = first_sample + pcm.len();
+        for p in pauses {
+            if p.start >= stop {
+                break;
+            }
+            // Obstruents need time for their release, even at fast native rates.
+            let (hold, fade) = if p.sonorant {
+                (0.0, 60.0)
+            } else {
+                (46.0, 82.0)
+            };
+            for t in p.start.max(first_sample)..p.end.unwrap_or(stop).min(stop) {
+                let mut phase = ((t - p.start) as f32 / samples_per_ms - hold) / fade;
+                if let Some(end) = p.end {
+                    // Open over 25 ms and leave the last 20 ms untouched.
+                    // Use the higher gain where the two ramps overlap.
+                    phase = phase.min(((end - t) as f32 / samples_per_ms - 20.0) / 25.0);
+                }
+                if phase > 0.0 {
+                    pcm[t - first_sample] *= if phase >= 1.0 {
+                        0.0
+                    } else {
+                        0.5 + 0.5 * libm::cosf(core::f32::consts::PI * phase)
+                    };
+                }
+            }
+        }
+    }
+}
+
 /// Keep the audible release that can spill into the implied period. Only
 /// quiet sub-hops inside this single phone can be withheld across callbacks.
 #[cfg(feature = "frontend")]
@@ -1358,6 +1479,97 @@ mod tests {
             4
         );
         assert_eq!(bounded_phone_chunk_len(&[50; 11], 4), 4);
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn pause_fades_require_punctuation_and_cover_the_whole_separator_run() {
+        let timing = StreamTiming::V8;
+        let mut pauses = Vec::new();
+        for id in 1..=SPACE_ID {
+            // Spaces and quotes around a mark belong to the same pause.
+            let ids = [58, 11, SPACE_ID, id, 15, SPACE_ID, 43];
+            PauseFade::collect(&ids, &[4; 7], &[0.0; 28], timing, &mut pauses);
+            if id <= 10 {
+                assert_eq!(pauses.len(), 1);
+                assert_eq!(pauses[0].start, 4 * timing.hop_samples);
+                assert_eq!(pauses[0].end, Some(24 * timing.hop_samples));
+            } else {
+                assert!(pauses.is_empty());
+            }
+        }
+        for id in 11..=SPACE_ID {
+            PauseFade::collect(&[58, id, 43], &[4; 3], &[0.0; 12], timing, &mut pauses);
+            assert!(pauses.is_empty());
+        }
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn pause_fades_protect_voicing_and_bound_early_devoicing() {
+        let timing = StreamTiming::V8;
+        let mut pauses = Vec::new();
+        let ids = [56, 1, 43]; // /n/ ; /a/
+        let mut voiced = [1.0; 44];
+        PauseFade::collect(&ids, &[12, 24, 8], &voiced, timing, &mut pauses);
+        assert!(pauses.is_empty());
+        voiced[15..34].fill(0.0);
+        PauseFade::collect(&ids, &[12, 24, 8], &voiced, timing, &mut pauses);
+        assert_eq!(pauses[0].start, 15 * timing.hop_samples);
+        assert_eq!(pauses[0].end, Some(34 * timing.hop_samples));
+
+        // Stop at the voicing edge, five frames or half the last phone.
+        for (duration, unvoiced, early) in [(12, 2, 2), (12, 8, 5), (7, 7, 3)] {
+            let mut mask = vec![0.0; duration + 20];
+            mask[..duration - unvoiced].fill(1.0);
+            PauseFade::collect(&[56, 4], &[duration, 20], &mask, timing, &mut pauses);
+            assert_eq!(pauses[0].start, (duration - early) * timing.hop_samples);
+        }
+        for stress in [STRESS_PRIMARY_ID, STRESS_SECONDARY_ID] {
+            PauseFade::collect(
+                &[56, stress, 4],
+                &[8, 1, 20],
+                &[0.0; 29],
+                timing,
+                &mut pauses,
+            );
+            assert_eq!(pauses[0].start, 5 * timing.hop_samples);
+            assert!(pauses[0].sonorant);
+        }
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn pause_fades_preserve_releases_across_arbitrary_callback_splits() {
+        // One sample per millisecond makes the hold and fade boundaries exact.
+        let timing = StreamTiming {
+            sample_rate_hz: 1_000,
+            hop_samples: 10,
+            sub_hop_samples: 5,
+        };
+        let mut pauses = Vec::new();
+        // Leading pause, /p/ release, short pause, /n/ and final pause.
+        let ids = [1, 58, 9, 58, 3, 56, 4];
+        let durations = [20, 6, 20, 6, 2, 8, 20];
+        let mut mask = [0.0; 82];
+        mask[54..62].fill(1.0);
+        PauseFade::collect(&ids, &durations, &mask, timing, &mut pauses);
+        let mut full = [1.0; 820];
+        PauseFade::apply(&pauses, timing, 0, &mut full);
+        assert!((full[30] - 0.5).abs() < 1e-6);
+        assert_eq!(full[60..=155], [0.0; 96]);
+        assert_eq!(full[180..=306], [1.0; 127]);
+        assert!((full[347] - 0.5).abs() < 1e-6);
+        assert_eq!(full[388..=415], [0.0; 28]);
+        assert_eq!(full[440..=620], [1.0; 181]);
+        assert_eq!(full[680..], [0.0; 140]);
+        for size in [1, 17, 83, 211, 501] {
+            let mut split = [1.0; 820];
+            for (i, chunk) in split.chunks_mut(size).enumerate() {
+                PauseFade::apply(&pauses, timing, i * size, chunk);
+            }
+            assert_eq!(split, full);
+        }
     }
 
     #[cfg(feature = "frontend")]
@@ -2040,10 +2252,11 @@ mod tests {
 
         let cancel = AtomicBool::new(false);
         let opts = PlanOptions::v8_default();
-        let sentinel = "The quick brown fox jumps over the lazy dog.";
+        let sentinel = "Settings… blue.";
         let multi = "First sentence ends here. Second sentence follows cleanly!\n\nThird paragraph starts fresh? Yes, indeed.";
 
-        // 1. Single-phrase request must be bit-exact against standalone `VoiceSessionV8::begin`.
+        // 1. Compare against the raw session before and after fading the full buffer.
+        // This voice breathes in the ellipsis and carries /u/ into the period.
         let mut single_pcm = Vec::new();
         synth_a
             .synthesize(sentinel, 1.0, 1.0, 42, opts, &cancel, |c| {
@@ -2058,9 +2271,26 @@ mod tests {
                 ChunkSchedule::default_balanced().max_chunk(),
             )
             .expect("raw session");
-        raw_sess
+        let plan = raw_sess
             .begin(&ids, opts, PlanNoise::from_seed(42))
             .expect("begin");
+        let mut pauses = Vec::new();
+        PauseFade::collect(
+            &ids,
+            &plan.durations,
+            &plan.v_hard,
+            StreamTiming::V8,
+            &mut pauses,
+        );
+        let before = |i: usize| plan.durations[..i].iter().sum::<usize>();
+        let pause = before(ids.iter().position(|&id| id == 4).unwrap());
+        let blue = before(ids.iter().position(|&id| id == SPACE_ID).unwrap() + 1);
+        let period = before(ids.len() - 1);
+        let spill = plan.v_hard[period..]
+            .iter()
+            .take_while(|&&v| v > 0.5)
+            .count();
+        assert!(spill > 0);
         let mut raw_pcm = Vec::new();
         let mut buf = Vec::new();
         while raw_sess
@@ -2070,6 +2300,21 @@ mod tests {
             raw_pcm.extend_from_slice(&buf);
         }
         assert_eq!(single_pcm.len(), raw_pcm.len());
+        let hop = StreamTiming::V8.hop_samples;
+        // Protect the /z/ release and the next word through its voiced tail.
+        let release = (pause + 3) * hop;
+        assert_eq!(single_pcm[..release], raw_pcm[..release]);
+        let vowel = blue * hop..(period + spill) * hop;
+        assert_eq!(single_pcm[vowel.clone()], raw_pcm[vowel]);
+        let middle = (pause + 12) * hop..(blue - 4) * hop;
+        assert!(raw_pcm[middle.clone()].iter().any(|x| x.abs() > 0.001));
+        assert!(single_pcm[middle].iter().all(|&x| x == 0.0));
+        assert!(
+            single_pcm[(period + spill + 6) * hop..]
+                .iter()
+                .all(|&x| x == 0.0)
+        );
+        PauseFade::apply(&pauses, StreamTiming::V8, 0, &mut raw_pcm);
         for (i, (&a, &b)) in single_pcm.iter().zip(raw_pcm.iter()).enumerate() {
             assert_eq!(
                 a.to_bits(),
@@ -2578,11 +2823,10 @@ mod tests {
             assert_eq!(toks, expected, "unexpected markers for `{prompt}`");
         }
 
-        // With no explicit period, the audible release and all source markers must
-        // survive trimming, both natively and after Sonic re-times the speech.
+        // Explicit pauses and implied-period trimming must preserve source
+        // markers, both natively and after Sonic re-times the speech.
         for speed in [1.0, 2.0] {
-            let prompt = "Open [App Store](url) now";
-            let render = |s: &mut VoiceSynthesizerV8| {
+            let render = |s: &mut VoiceSynthesizerV8, prompt: &str, expected: &[&str]| {
                 let mut pcm = Vec::new();
                 let mut markers = Vec::new();
                 s.synthesize_with_markers(prompt, speed, 1.0, 42, opts, &cancel, |c, ms| {
@@ -2601,14 +2845,22 @@ mod tests {
                         .iter()
                         .map(|m| &prompt[m.byte_start..m.byte_end])
                         .collect::<Vec<_>>(),
-                    ["Open", "App", "Store", "now"]
+                    expected
                 );
                 (pcm, markers)
             };
-            let (pcm, markers) = render(&mut synth_a);
-            let (low_pcm, low_markers) = render(&mut synth_low);
-            assert_eq!(markers, low_markers);
-            assert_eq!(pcm, low_pcm);
+            for (prompt, expected) in [
+                (
+                    "Open [App Store](url) now",
+                    &["Open", "App", "Store", "now"][..],
+                ),
+                (sentinel, &["Settings…", "blue."][..]),
+            ] {
+                let (pcm, markers) = render(&mut synth_a, prompt, expected);
+                let (low_pcm, low_markers) = render(&mut synth_low, prompt, expected);
+                assert_eq!(markers, low_markers);
+                assert_eq!(pcm, low_pcm);
+            }
         }
 
         let sonic_inv_prompt = "Hi, world, this is a test.";

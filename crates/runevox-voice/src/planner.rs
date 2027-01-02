@@ -36,8 +36,8 @@ impl Display for PlanError {
 impl Error for PlanError {}
 
 const SPACE_ID: u16 = 16;
-const STRESS_PRIMARY_ID: u16 = 156;
-const STRESS_SECONDARY_ID: u16 = 157;
+pub(crate) const STRESS_PRIMARY_ID: u16 = 156;
+pub(crate) const STRESS_SECONDARY_ID: u16 = 157;
 
 const PCLASS_VOWEL: u8 = 3;
 const PCLASS_NASAL: u8 = 4;
@@ -314,6 +314,15 @@ pub struct PhrasePlan {
 
 fn is_punct_id(pid: u16) -> bool {
     (1..=15).contains(&pid)
+}
+
+/// Vowels, nasals, liquids and glides.
+#[cfg(feature = "frontend")]
+pub(crate) fn is_sonorant(pid: u16) -> bool {
+    matches!(
+        PHONE_CLASS_LUT[(pid as usize).min(VOCAB_SIZE - 1)],
+        PCLASS_VOWEL | PCLASS_NASAL | PCLASS_SONORANT
+    )
 }
 
 /// Computes the 22 deterministic linguistic/prosodic side features per phone (`[P, 22]` FP32).
