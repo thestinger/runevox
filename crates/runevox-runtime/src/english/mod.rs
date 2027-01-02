@@ -28,6 +28,13 @@ const MAX_WINDOW_PHONES: usize = 8_192;
 /// Hard cap on total emitted phoneme bytes per call.
 const MAX_TOTAL_PHONES: usize = 65_536;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputKind {
+    Original,
+    Prestripped,
+    Fragment,
+}
+
 /// How to interpret slash dates when both leading fields could be the month.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SlashDateOrder {
@@ -124,7 +131,7 @@ impl EnglishFrontend {
         g2p_cache: &mut G2pCache,
     ) -> Result<String, EnglishFrontendError> {
         Ok(self
-            .run_windowed(text, false, false, true, None, g2p_cache)?
+            .run_windowed(text, false, false, InputKind::Original, None, g2p_cache)?
             .0)
     }
 
@@ -141,7 +148,7 @@ impl EnglishFrontend {
         g2p_cache: &mut G2pCache,
     ) -> Result<EnglishPhonemization, EnglishFrontendError> {
         let (phonemes, _, _, hit_limit) =
-            self.run_windowed(text, false, false, true, None, g2p_cache)?;
+            self.run_windowed(text, false, false, InputKind::Original, None, g2p_cache)?;
         Ok(EnglishPhonemization {
             phonemes,
             hit_limit,
@@ -161,7 +168,7 @@ impl EnglishFrontend {
         g2p_cache: &mut G2pCache,
     ) -> Result<EnglishPhonemization, EnglishFrontendError> {
         let (phonemes, _, _, hit_limit) =
-            self.run_windowed(text, false, false, false, None, g2p_cache)?;
+            self.run_windowed(text, false, false, InputKind::Prestripped, None, g2p_cache)?;
         Ok(EnglishPhonemization {
             phonemes,
             hit_limit,
@@ -183,8 +190,29 @@ impl EnglishFrontend {
         g2p_cache: &mut G2pCache,
         outer_link_map: Option<(&crate::phrase_split::MarkdownLinkMap, usize)>,
     ) -> Result<AlignedPhonemization, EnglishFrontendError> {
+        self.phonemize_aligned_piece(text, g2p_cache, outer_link_map, true)
+    }
+
+    /// As [`Self::phonemize_checked_aligned_prestripped_with_cache`], with utterance-level
+    /// pronunciation rules disabled when the input is only part of a streaming request.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when input bounds are exceeded or neural G2P fails.
+    pub fn phonemize_aligned_piece(
+        &mut self,
+        text: &str,
+        g2p_cache: &mut G2pCache,
+        outer_link_map: Option<(&crate::phrase_split::MarkdownLinkMap, usize)>,
+        whole_utterance: bool,
+    ) -> Result<AlignedPhonemization, EnglishFrontendError> {
+        let kind = if whole_utterance {
+            InputKind::Prestripped
+        } else {
+            InputKind::Fragment
+        };
         let (phonemes, _, anchors, hit_limit) =
-            self.run_windowed(text, false, true, false, outer_link_map, g2p_cache)?;
+            self.run_windowed(text, false, true, kind, outer_link_map, g2p_cache)?;
         Ok(AlignedPhonemization {
             phonemes,
             hit_limit,
@@ -230,7 +258,7 @@ impl EnglishFrontend {
     ) -> Result<EnglishTokenTrace, EnglishFrontendError> {
         let mut g2p_cache = G2pCache::new();
         let (phonemes, tokens, _, _) =
-            self.run_windowed(text, true, false, true, None, &mut g2p_cache)?;
+            self.run_windowed(text, true, false, InputKind::Original, None, &mut g2p_cache)?;
         Ok(EnglishTokenTrace { phonemes, tokens })
     }
 
@@ -266,7 +294,7 @@ impl EnglishFrontend {
         text: &str,
         collect_tokens: bool,
         collect_anchors: bool,
-        strip_links: bool,
+        kind: InputKind,
         outer_link_map: Option<(&crate::phrase_split::MarkdownLinkMap, usize)>,
         g2p_cache: &mut G2pCache,
     ) -> Result<(String, Vec<EnglishResolvedToken>, Vec<WordByteAnchor>, bool), EnglishFrontendError>
@@ -293,7 +321,7 @@ impl EnglishFrontend {
                 slice,
                 self.text.lexicon(),
                 self.slash_date_order,
-                strip_links,
+                kind == InputKind::Original,
                 outer_link_map.map(|(map, base)| (map, base + window_start)),
             );
             hit_limit |= plan.hit_limit;
@@ -301,8 +329,15 @@ impl EnglishFrontend {
                 continue;
             }
             disambiguate(&mut plan.items, self.text.lexicon());
-            let (pronounced, hit_g2p_limit) =
+            let whole = kind != InputKind::Fragment && slice.len() == text.len() && !plan.hit_limit;
+            if whole {
+                disambiguate::label_roles(&mut plan.items);
+            }
+            let (mut pronounced, hit_g2p_limit) =
                 pronounce_items(&plan.items, self.text.lexicon(), &mut self.g2p, g2p_cache);
+            if whole {
+                pronounce::stress_isolated_word(&mut pronounced);
+            }
             hit_limit |= hit_g2p_limit;
             let needs_space = !full_phonemes.is_empty() && !full_phonemes.ends_with(' ');
             let remaining = MAX_TOTAL_PHONES
@@ -663,6 +698,21 @@ mod tests {
             ("mac", "mˈæk"),
             ("and", "ænd"),
             ("at", "æt"),
+            ("app", "ˈæp"),
+            ("button", "bˈʌʔn"),
+            ("capital", "kˈæpəTᵊl"),
+            ("closed", "klˈOzd"),
+            ("country", "kˈʌntɹi"),
+            ("cut", "kˈʌt"),
+            ("deleted", "dəlˈiTᵻd"),
+            ("file", "fˈIl"),
+            ("frightening", "fɹˈIʔnɪŋ"),
+            ("is", "ɪz"),
+            ("make", "mˈAk"),
+            ("my", "mI"),
+            ("needs", "nˈidz"),
+            ("replaced", "ɹəplˈAst"),
+            ("store", "stˈɔɹ"),
             ("battery", "bˈæɾəɹi"),
             ("bit", "bˈɪt"),
             ("by", "bˈI"),
@@ -755,6 +805,145 @@ mod tests {
         let lex = minimal_lexicon();
         let plan = normalize_and_verbalize(text, &lex);
         plan.items.into_iter().map(|it| it.text).collect()
+    }
+
+    #[test]
+    fn underscore_delimits_filename_fields_without_reinterpreting_numbers() {
+        assert_eq!(verbalized_words("track_01"), ["track", "zero", "one"]);
+        assert_eq!(
+            verbalized_words("Screenshot_2026-"),
+            ["screenshot", "two", "zero", "two", "six"]
+        );
+        assert_eq!(
+            verbalized_words("Screenshot_20260115-143022.png"),
+            [
+                "screenshot",
+                "two",
+                "zero",
+                "two",
+                "six",
+                "zero",
+                "one",
+                "one",
+                "five",
+                "one",
+                "four",
+                "three",
+                "zero",
+                "two",
+                "two",
+                "dot",
+                "PNG"
+            ]
+        );
+        assert_eq!(
+            verbalized_words("my_file_v2_final.txt"),
+            ["my", "file", "V", "two", "final", "dot", "TXT"]
+        );
+        assert_eq!(verbalized_words("snake__case"), ["snake", "case"]);
+        for text in [
+            "_",
+            "_foo",
+            "foo_",
+            "user_name@example.com",
+            "@a_b",
+            "a _ b",
+        ] {
+            assert!(
+                verbalized_words(text)
+                    .iter()
+                    .any(|word| word == "underscore"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn edge_underscores_preserve_filename_digits_and_stay_spoken() {
+        for (text, expected) in [
+            ("track_1_.mp3", "track one underscore dot MP three"),
+            ("track_01_.mp3", "track zero one underscore dot MP three"),
+            (
+                "track_001_.mp3",
+                "track zero zero one underscore dot MP three",
+            ),
+            ("_01_track.mp3", "underscore zero one track dot MP three"),
+            ("file_2026_.txt", "file two zero two six underscore dot TXT"),
+            (
+                "_my_file_01_.txt",
+                "underscore my file zero one underscore dot TXT",
+            ),
+            ("my_file_v2_.txt", "my file V two underscore dot TXT"),
+            ("v2_01_.txt", "V two zero one underscore dot TXT"),
+            ("track_01_", "track zero one underscore"),
+            ("_01_track", "underscore zero one track"),
+            ("_01", "underscore zero one"),
+            ("01_.mp3", "zero one underscore dot MP three"),
+            ("track_12_.mp3", "track twelve underscore dot MP three"),
+        ] {
+            assert_eq!(verbalized_words(text).join(" "), expected, "{text}");
+        }
+
+        let lex = minimal_lexicon();
+        let mut fe =
+            EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture()).unwrap();
+        let input = "_01 001_";
+        let aligned = fe
+            .phonemize_checked_aligned_prestripped_with_cache(input, &mut G2pCache::new(), None)
+            .unwrap();
+        assert_eq!(
+            aligned
+                .anchors
+                .iter()
+                .map(|a| &input[a.byte_start..a.byte_end])
+                .collect::<Vec<_>>(),
+            ["_", "01", "001", "_"]
+        );
+    }
+
+    #[test]
+    fn label_pronunciations_preserve_connected_speech_and_fragments() {
+        let lex = minimal_lexicon();
+        let mut fe = EnglishFrontend::from_lexicon_bytes(lex.encoded(), &v2_blank_fixture())
+            .expect("load fixture");
+        for (text, expected) in [
+            ("underscore", "ˈʌndəɹskɔɹ"),
+            ("_", "ˈʌndəɹskɔɹ"),
+            ("moto", "mˈOtO"),
+            ("Motos", "mˈOtOz"),
+            ("button", "bˈʌtᵊn"),
+            ("frightening", "fɹˈItᵊnɪŋ"),
+            ("I", "ˈI"),
+            ("the", "ðˈi"),
+            ("to", "tˈu"),
+            ("I got to the store", "ˌI ɡɑt tə ðə stˈɔɹ"),
+            ("a deleted", "ˈA dəlˈiTᵻd"),
+            ("A deleted.", "ˈA dəlˈiTᵻd."),
+            ("capital A deleted", "kˈæpəTᵊl ˈA dəlˈiTᵻd"),
+            ("a deleted file", "ɐ dəlˈiTᵻd fˈIl"),
+            ("Make a cut.", "mˈAk ɐ kˈʌt."),
+            ("the capital a country needs", "ðə kˈæpəTᵊl ɐ kˈʌntɹi nˈidz"),
+            ("A replaced B", "ˈA ɹəplˈAst bˈi"),
+            ("i replaced a", "ˈI ɹəplˈAst ˈA"),
+            ("App Store", "ˈæp stˌɔɹ"),
+            ("Store", "stˈɔɹ"),
+            ("the store is closed", "ðə stˈɔɹ ɪz klˈOzd"),
+        ] {
+            assert_eq!(fe.phonemize(text).unwrap(), expected, "{text}");
+        }
+        assert_eq!(super::pronounce::normalize_phonemes("ʔɾʔnʔ"), "tTtᵊnt");
+
+        for (text, expected) in [
+            ("I", "ˌI"),
+            ("to", "tu"),
+            ("A deleted", "ɐ dəlˈiTᵻd"),
+            ("App Store", "ˈæp stˈɔɹ"),
+        ] {
+            let piece = fe
+                .phonemize_aligned_piece(text, &mut G2pCache::new(), None, false)
+                .unwrap();
+            assert_eq!(piece.phonemes, expected, "{text}");
+        }
     }
 
     #[test]
@@ -1255,6 +1444,9 @@ mod tests {
             "hystaspes",
             "ings",
             "messrs",
+            "moto",
+            "motos",
+            "underscore",
             "short-lived",
             "wi-fi",
             "celsius",

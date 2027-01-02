@@ -253,6 +253,20 @@ pub(crate) fn pronounce_items(
     (out, hit_g2p_limit)
 }
 
+/// A function word read in isolation needs a stress nucleus, even when the
+/// lexicon's connected-speech form has no stress marker at all.
+pub(crate) fn stress_isolated_word(items: &mut [PronouncedItem]) {
+    let mut words = items
+        .iter_mut()
+        .filter(|it| !it.is_prosody && !it.phonemes.is_empty());
+    if let Some(word) = words.next()
+        && words.next().is_none()
+        && !word.phonemes.contains(PRIMARY_STRESS)
+    {
+        word.phonemes = apply_stress(&word.phonemes, Some(2.0));
+    }
+}
+
 /// Assembles pronounced items into a final IPA string strictly within `PHONE_SYMBOLS` and `max_bytes`.
 #[cfg(test)]
 pub(crate) fn assemble_phonemes(pronounced: &[PronouncedItem], max_bytes: usize) -> String {
@@ -459,14 +473,18 @@ pub(crate) fn assemble_phonemes_tracked(
 
 /// Normalizes lexicon/G2P phones to the acoustic model's accepted symbol subset.
 pub(crate) fn normalize_phonemes(phonemes: &str) -> String {
-    phonemes
-        .chars()
-        .map(|c| match c {
-            'ɾ' => 'T',
-            'ʔ' => 't',
-            _ => c,
-        })
-        .collect()
+    let mut normalized = String::with_capacity(phonemes.len());
+    let mut chars = phonemes.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            'ɾ' => normalized.push('T'),
+            // A bare tn can stretch into a long unvoiced stop in words like “button”.
+            'ʔ' if chars.peek() == Some(&'n') => normalized.push_str("tᵊ"),
+            'ʔ' => normalized.push('t'),
+            _ => normalized.push(ch),
+        }
+    }
+    normalized
 }
 
 /// Reports whether a character belongs to the acoustic model's `PHONE_SYMBOLS` table.

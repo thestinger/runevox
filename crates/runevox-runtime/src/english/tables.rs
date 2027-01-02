@@ -607,6 +607,10 @@ pub(crate) fn owned_ipa(lower: &str) -> Option<&'static str> {
         "hystaspes" => Some("hɪstˈæspəs"),
         "ings" => Some("ˈɪŋz"),
         "messrs" => Some("mˈɛsəɹz"),
+        "moto" => Some("mˈOtO"),
+        "motos" => Some("mˈOtOz"),
+        // The v8 planner collapses the secondary-stressed ending to one frame per phone.
+        "underscore" => Some("ˈʌndəɹskɔɹ"),
         "short-lived" => Some("ʃˌɔɹtlˈɪvd"),
         "wi-fi" | "wifi" => Some("wˈIfˈI"),
         "celsius" => Some("sˈɛlsiəs"),

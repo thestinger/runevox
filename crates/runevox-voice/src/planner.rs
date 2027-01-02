@@ -279,6 +279,8 @@ pub struct PhrasePlan {
     pub num_frames: usize,
     /// Unscaled (`speed = 1.0`) total utterance length in acoustic frames.
     pub base_num_frames: usize,
+    /// Unscaled duration of the final separator, or zero when the last phone is lexical.
+    pub base_final_separator_frames: usize,
     /// Realized native duration-scaling speedup (`base_num_frames / num_frames`).
     pub effective_speed: f32,
     /// Integer frame durations per phone (`[P]`, each in `1..=64`).

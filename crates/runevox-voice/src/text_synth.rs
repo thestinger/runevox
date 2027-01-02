@@ -356,7 +356,9 @@ impl<S: StreamingSession> TextSynthesizer<S> {
 
         let (stripped_text, link_map) = strip_markdown_links_mapped(text);
         let stripped_base_ptr = stripped_text.as_ptr() as usize;
-        for sentence in sentence_spans(&stripped_text) {
+        let sentences = sentence_spans(&stripped_text);
+        let single_sentence = sentences.len() == 1;
+        for sentence in sentences {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(samples);
             }
@@ -371,7 +373,7 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     MAX_FIRST_PHRASE_UTF16
                 };
                 let mut accepted_anchors: Vec<PhoneAnchor> = Vec::new();
-                let Some((span, next_rem, ids)) = next_checked_phrase_piece(
+                let Some((span, next_rem, mut ids)) = next_checked_phrase_piece(
                     rem,
                     limit_utf16,
                     sentence.boundary_after,
@@ -386,6 +388,7 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                             &mut g2p_cache,
                             phrase_stripped_offset,
                             &link_map,
+                            single_sentence && phrase.len() == sentence.text.len(),
                         )?;
                         accepted_anchors = anchors;
                         Ok::<_, VoiceError>((ids, hit))
@@ -404,12 +407,14 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     }
                     continue;
                 }
-                let chunk_ranges = split_phone_chunk_ranges(
+                let mut chunk_ranges = split_phone_chunk_ranges(
                     &ids,
                     &accepted_anchors,
                     span.text,
                     !emitted_any_phrase,
                 );
+                let implied_period = span.boundary_after == PhraseBoundary::End
+                    && append_implied_period(&mut ids, &mut chunk_ranges);
                 let last_sub = chunk_ranges.len().saturating_sub(1);
                 let current_span_idx = span_idx;
                 span_idx = span_idx.wrapping_add(1);
@@ -448,14 +453,13 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                         prev_boundary.unwrap_or(PhraseBoundary::End),
                         chunk_ids,
                     );
-                    let (effective_speed, mut pending_markers) = {
+                    let (effective_speed, mut pending_markers, mut tail) = {
                         let plan = session.0.begin_with_continuity(
                             chunk_ids,
                             phrase_opts,
                             noise,
                             Some((&mut prosody, step)),
                         )?;
-                        let eff = plan.effective_speed;
                         let pending = if track_markers {
                             build_pending_markers(
                                 &accepted_anchors,
@@ -467,7 +471,19 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                         } else {
                             VecDeque::new()
                         };
-                        (eff, pending)
+                        let (eff, tail) = if implied_period && sub_idx == last_sub {
+                            // The planner shortens pauses more than speech at high rates.
+                            // A discarded pause must not count towards the native speedup.
+                            let spoken = plan.num_frames - plan.durations[plan.num_phones - 1];
+                            let base_spoken =
+                                plan.base_num_frames - plan.base_final_separator_frames;
+                            #[allow(clippy::cast_precision_loss)]
+                            let eff = base_spoken as f32 / spoken as f32;
+                            (eff, Some(PeriodTail::new(spoken * timing.hop_samples)))
+                        } else {
+                            (plan.effective_speed, None)
+                        };
+                        (eff, pending, tail)
                     };
                     if cancelled.load(Ordering::Relaxed) {
                         return Ok(samples);
@@ -508,6 +524,14 @@ impl<S: StreamingSession> TextSynthesizer<S> {
                     {
                         if cancelled.load(Ordering::Relaxed) {
                             return Ok(samples);
+                        }
+                        // Trim at the native sample boundary. Sonic then maps all real
+                        // word markers through exactly the samples it receives.
+                        if let Some(tail) = &mut tail {
+                            tail.process(pcm_buf, session.0.is_flushed());
+                            if pcm_buf.is_empty() {
+                                continue;
+                            }
                         }
                         let output = if controls {
                             sonic.queue_input(pcm_buf);
@@ -642,12 +666,14 @@ impl<S: StreamingSession> TextSynthesizer<S> {
         g2p_cache: &mut G2pCache,
         phrase_stripped_offset: usize,
         link_map: &MarkdownLinkMap,
+        whole_utterance: bool,
     ) -> Result<(Vec<u16>, Vec<PhoneAnchor>, bool), VoiceError> {
         let outcome = frontend
-            .phonemize_checked_aligned_prestripped_with_cache(
+            .phonemize_aligned_piece(
                 phrase,
                 g2p_cache,
                 Some((link_map, phrase_stripped_offset)),
+                whole_utterance,
             )
             .map_err(|e| VoiceError::new(e.to_string()))?;
         let (ids, phone_anchors) =
@@ -1143,6 +1169,91 @@ pub(crate) fn emit_pause_silence_for(
 #[cfg(any(feature = "frontend", test))]
 const SPACE_ID: u16 = 16;
 
+/// Give the planner a sentence ending for bare labels without creating a
+/// source token or changing the chunk boundaries of ordinary utterances.
+#[cfg(feature = "frontend")]
+fn append_implied_period(ids: &mut Vec<u16>, ranges: &mut Vec<Range<usize>>) -> bool {
+    const PERIOD_ID: u16 = 4;
+    let Some(last) = ranges.last_mut() else {
+        return false;
+    };
+    // The symbols up to and including space are punctuation. Skip closing quotes.
+    if ids
+        .iter()
+        .rev()
+        .find(|&&id| !matches!(id, 11 | 13 | 15 | SPACE_ID))
+        .is_none_or(|&id| id <= SPACE_ID)
+    {
+        return false;
+    }
+    if last.len() == MAX_PHONES {
+        // Avoid a separate one-phone plan for the period at the hard ceiling.
+        let cut = last.start + bounded_phone_chunk_len(&ids[last.clone()], MAX_PHONES / 2);
+        last.end = cut;
+        ranges.push(cut..ids.len() + 1);
+    } else {
+        last.end += 1;
+    }
+    ids.push(PERIOD_ID);
+    true
+}
+
+/// Keep the audible release that can spill into the implied period. Only
+/// quiet sub-hops inside this single phone can be withheld across callbacks.
+#[cfg(feature = "frontend")]
+struct PeriodTail {
+    before_period: usize,
+    quiet: Vec<f32>,
+}
+
+#[cfg(feature = "frontend")]
+impl PeriodTail {
+    fn new(before_period: usize) -> Self {
+        Self {
+            before_period,
+            quiet: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)] // Sub-hop and taper lengths are bounded by 256.
+    fn process(&mut self, pcm: &mut Vec<f32>, finished: bool) {
+        const RMS: f64 = 0.001_259; // −58 dBFS
+        let skip = self.before_period.min(pcm.len());
+        self.before_period -= skip;
+        if skip == pcm.len() {
+            return;
+        }
+        // Both the OLA output and the period boundary are sub-hop aligned.
+        // Use a lower threshold than pause accounting to preserve quiet fricatives.
+        let mut keep = pcm.len();
+        for block in pcm[skip..].rchunks_exact(SUB_HOP_SAMPLES_44K) {
+            let energy: f64 = block.iter().map(|&x| f64::from(x).powi(2)).sum();
+            if energy >= RMS * RMS * block.len() as f64 {
+                break;
+            }
+            keep -= block.len();
+        }
+        if keep > skip && !self.quiet.is_empty() {
+            debug_assert_eq!(skip, 0);
+            keep += self.quiet.len();
+            pcm.splice(..0, self.quiet.drain(..));
+        }
+        self.quiet.extend_from_slice(&pcm[keep..]);
+        pcm.truncate(keep);
+        if finished && !self.quiet.is_empty() {
+            // Fade within the discarded silence, leaving all audible frames intact.
+            let n = StreamTiming::V8.taper_max_samples();
+            pcm.extend(
+                self.quiet
+                    .iter()
+                    .take(n)
+                    .enumerate()
+                    .map(|(i, &x)| x * (1.0 - (i + 1) as f32 / n as f32)),
+            );
+        }
+    }
+}
+
 /// Hard planner limit, including for one indivisible source token.
 #[cfg(any(feature = "frontend", test))]
 fn bounded_phone_chunk_len(ids: &[u16], limit: usize) -> usize {
@@ -1247,6 +1358,67 @@ mod tests {
             4
         );
         assert_eq!(bounded_phone_chunk_len(&[50; 11], 4), 4);
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn implied_period_belongs_to_the_last_plan_and_respects_the_phone_limit() {
+        for count in [
+            1,
+            MAX_PHONES - 1,
+            MAX_PHONES,
+            MAX_PHONES + 1,
+            2 * MAX_PHONES,
+        ] {
+            let mut ids = vec![50; count];
+            let mut ranges = split_phone_chunk_ranges(&ids, &[], "word", true);
+            assert!(append_implied_period(&mut ids, &mut ranges));
+            assert_eq!(ids[count], 4);
+            assert!(ranges.iter().cloned().flatten().eq(0..=count));
+            assert!(ranges.iter().all(|r| (1..=MAX_PHONES).contains(&r.len())));
+            assert!(ranges.last().unwrap().len() > 1);
+            assert!(!append_implied_period(&mut ids, &mut ranges));
+        }
+        for mut ids in [
+            vec![],
+            vec![50, 4],
+            vec![50, 5, 11],
+            vec![50, 6, 15, SPACE_ID],
+        ] {
+            let mut ranges = split_phone_chunk_ranges(&ids, &[], "word.", true);
+            let original = ids.clone();
+            assert!(!append_implied_period(&mut ids, &mut ranges));
+            assert_eq!(ids, original);
+        }
+    }
+
+    #[cfg(feature = "frontend")]
+    #[test]
+    fn implied_period_trims_only_trailing_quiet_blocks_across_callbacks() {
+        const N: usize = SUB_HOP_SAMPLES_44K;
+        // Two quiet lexical blocks, one quiet block before a soft release, then silence.
+        let samples = [0.0, 0.0005, 0.001, 0.0013, 0.001, 0.0, 0.0]
+            .into_iter()
+            .flat_map(|s| [s; N])
+            .collect::<Vec<_>>();
+        for chunk_size in [N, 2 * N, 3 * N, samples.len()] {
+            let mut tail = PeriodTail::new(2 * N);
+            let mut output = Vec::new();
+            let mut chunks = samples.chunks(chunk_size).peekable();
+            while let Some(chunk) = chunks.next() {
+                let mut pcm = chunk.to_vec();
+                tail.process(&mut pcm, chunks.peek().is_none());
+                output.extend(pcm);
+            }
+            assert_eq!(&output[..4 * N], &samples[..4 * N]);
+            assert_eq!(output.len(), 4 * N + StreamTiming::V8.taper_max_samples());
+            assert!(output[4 * N..].windows(2).all(|w| w[0] > w[1]));
+            assert_eq!(output.last(), Some(&0.0));
+        }
+        let mut tail = PeriodTail::new(0);
+        let mut release = samples[..4 * N].to_vec();
+        tail.process(&mut release, true);
+        assert_eq!(release, samples[..4 * N]);
     }
 
     #[cfg(feature = "frontend")]
@@ -2404,6 +2576,39 @@ mod tests {
                 "PCM mismatch for `{prompt}`"
             );
             assert_eq!(toks, expected, "unexpected markers for `{prompt}`");
+        }
+
+        // With no explicit period, the audible release and all source markers must
+        // survive trimming, both natively and after Sonic re-times the speech.
+        for speed in [1.0, 2.0] {
+            let prompt = "Open [App Store](url) now";
+            let render = |s: &mut VoiceSynthesizerV8| {
+                let mut pcm = Vec::new();
+                let mut markers = Vec::new();
+                s.synthesize_with_markers(prompt, speed, 1.0, 42, opts, &cancel, |c, ms| {
+                    let start = pcm.len() as u64;
+                    pcm.extend_from_slice(c);
+                    assert!(
+                        ms.iter()
+                            .all(|m| (start..pcm.len() as u64).contains(&m.frame))
+                    );
+                    markers.extend_from_slice(ms);
+                    Ok(true)
+                })
+                .unwrap();
+                assert_eq!(
+                    markers
+                        .iter()
+                        .map(|m| &prompt[m.byte_start..m.byte_end])
+                        .collect::<Vec<_>>(),
+                    ["Open", "App", "Store", "now"]
+                );
+                (pcm, markers)
+            };
+            let (pcm, markers) = render(&mut synth_a);
+            let (low_pcm, low_markers) = render(&mut synth_low);
+            assert_eq!(markers, low_markers);
+            assert_eq!(pcm, low_pcm);
         }
 
         let sonic_inv_prompt = "Hi, world, this is a test.";

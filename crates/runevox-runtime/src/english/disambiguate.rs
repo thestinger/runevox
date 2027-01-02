@@ -344,6 +344,43 @@ fn is_object_pronoun(w: &str) -> bool {
     )
 }
 
+/// Screen readers send these short labels as plain text. A cut in a longer
+/// utterance must not turn an article in “a deleted file” into a letter name.
+pub(crate) fn label_roles(items: &mut [SpokenItem]) {
+    let len = items
+        .iter()
+        .rposition(|it| !matches!(it.mode, PronounceMode::Prosody(_)))
+        .map_or(0, |i| i + 1);
+    let letter = |s: &str| s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic();
+    match &mut items[..len] {
+        [prefix @ .., a, deleted]
+            if (prefix.is_empty()
+                || matches!(&*prefix, [word] if word.text.eq_ignore_ascii_case("capital")))
+                && a.text.eq_ignore_ascii_case("a")
+                && deleted.text.eq_ignore_ascii_case("deleted") =>
+        {
+            a.role = Some(HomographRole::LetterName);
+        }
+        [new, replaced, old]
+            if letter(&new.text)
+                && replaced.text.eq_ignore_ascii_case("replaced")
+                && letter(&old.text) =>
+        {
+            new.mode = PronounceMode::Spell;
+            old.mode = PronounceMode::Spell;
+        }
+        [app, store]
+            if app.text.eq_ignore_ascii_case("app") && store.text.eq_ignore_ascii_case("store") =>
+        {
+            store.case_stress = Some(-0.5);
+        }
+        [word] if word.text.eq_ignore_ascii_case("the") => {
+            word.mode = PronounceMode::Owned("ðˈi");
+        }
+        _ => {}
+    }
+}
+
 fn classify_a(items: &[SpokenItem], lowers: &[String], idx: usize) -> HomographRole {
     // Sentence/clause-final or followed directly by `.` / `,` / `:` / `)` -> letter name (`a. Employees`, `the a`).
     if idx + 1 >= items.len()

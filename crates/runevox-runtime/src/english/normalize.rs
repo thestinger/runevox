@@ -984,20 +984,22 @@ fn verbalize_at_inner(
         return 1;
     }
 
-    // 20. Filename with known extension (`lexicon.bin`, `photo.jpg`)
-    if try_verbalize_filename(ctx, core_no_dot, idx) {
+    let lead_chars = lead.chars().count();
+    let core_chars = core_no_dot.chars().count();
+    let core_spans = chunks[idx]
+        .char_spans
+        .get(lead_chars..lead_chars + core_chars);
+
+    // 20. File names with extensions or underscore-separated fields.
+    if try_verbalize_filename(ctx, core_no_dot, idx)
+        || verbalize_underscored_label(ctx, core_no_dot, idx, core_spans)
+    {
         if had_dot {
             ctx.push_prosody('.', idx);
         }
         emit_trailing_punct(ctx, trail, idx);
         return 1;
     }
-
-    let lead_chars = lead.chars().count();
-    let core_chars = core_no_dot.chars().count();
-    let core_spans = chunks[idx]
-        .char_spans
-        .get(lead_chars..lead_chars + core_chars);
 
     let eq_ctx = if core_no_dot.is_ascii() {
         EquationContext::default()
@@ -3915,6 +3917,60 @@ fn is_dotted_initialism(s: &str) -> bool {
             .all(|p| p.len() == 1 && p.as_bytes()[0].is_ascii_alphabetic())
 }
 
+/// Keep filename fields in label mode so dates and leading zeros stay digitwise.
+/// A standalone or edge underscore still has a spoken name, as do email and handle symbols.
+fn verbalize_underscored_label(
+    ctx: &mut EmitCtx<'_>,
+    label: &str,
+    src_idx: usize,
+    spans: Option<&[(usize, usize)]>,
+) -> bool {
+    if !label.contains('_')
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return false;
+    }
+    let bytes = label.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'_' {
+            i += 1;
+            continue;
+        }
+        let end = i;
+        while i < bytes.len() && bytes[i] == b'_' {
+            i += 1;
+        }
+        if end > 0
+            && bytes[end - 1].is_ascii_alphanumeric()
+            && bytes.get(i).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            let before = ctx.items.len();
+            verbalize_filename_field(ctx, &label[start..end], src_idx);
+            stamp_sub_span(ctx, before, spans, start, end);
+            start = i;
+        }
+    }
+    if start == 0 {
+        return false;
+    }
+    let before = ctx.items.len();
+    verbalize_filename_field(ctx, &label[start..], src_idx);
+    stamp_sub_span(ctx, before, spans, start, label.len());
+    true
+}
+
+fn verbalize_filename_field(ctx: &mut EmitCtx<'_>, field: &str, src_idx: usize) {
+    if field.contains(['-', '_']) && field.bytes().any(|b| b.is_ascii_digit()) {
+        verbalize_code_runs(ctx, field, src_idx);
+    } else {
+        verbalize_label(ctx, field, src_idx);
+    }
+}
+
 fn try_verbalize_filename(ctx: &mut EmitCtx<'_>, core: &str, src_idx: usize) -> bool {
     let Some((stem, ext)) = core.rsplit_once('.') else {
         return false;
@@ -3943,7 +3999,7 @@ fn try_verbalize_filename(ctx: &mut EmitCtx<'_>, core: &str, src_idx: usize) -> 
         if i > 0 {
             ctx.push_word("dot", src_idx, JoinMode::Space);
         }
-        if !seg.is_empty() {
+        if !seg.is_empty() && !verbalize_underscored_label(ctx, seg, src_idx, None) {
             verbalize_label(ctx, seg, src_idx);
         }
     }
@@ -4712,6 +4768,7 @@ fn verbalize_word_or_symbols(
     let mut last_emoji: Option<char> = None;
     let mut clause_has_greek_prose = false;
     let mut skipped_greek_since_spoken = false;
+    let field = core.trim_matches('_');
     while i < chars.len() {
         let (byte_pos, ch) = chars[i];
         if ch.is_ascii_alphabetic() {
@@ -4739,7 +4796,14 @@ fn verbalize_word_or_symbols(
             }
             let end = chars.get(i).map_or(core.len(), |(p, _)| *p);
             let start_item = ctx.items.len();
-            verbalize_cardinal_digits(ctx, &core[start..end], false, src_idx);
+            let digits = &core[start..end];
+            // A lone numeric field like `_01` has no interior separator. Keep
+            // the underscore's own source range while reading the digits as a code.
+            if field.len() < core.len() && digits == field {
+                verbalize_code_runs(ctx, digits, src_idx);
+            } else {
+                verbalize_cardinal_digits(ctx, digits, false, src_idx);
+            }
             stamp_sub_span(ctx, start_item, core_spans, start_ci, i);
             continue;
         }

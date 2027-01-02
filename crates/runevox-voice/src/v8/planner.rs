@@ -570,6 +570,21 @@ impl Stage2PlannerV8 {
             e_sep_alloc,
         );
         let num_frames: usize = durations.iter().sum();
+        // A terminal pause may be trimmed by the text synthesizer. Its unscaled
+        // duration only depends on the separator budget, independent of lexical phones.
+        let base_final_separator_frames = if !is_sep[p_len - 1] {
+            0
+        } else if base_num_frames == 0 {
+            durations[p_len - 1]
+        } else {
+            allocate_group_bounded_durations(
+                &exp_dur,
+                &is_stress,
+                &is_sep,
+                0.0,
+                f64::from(e_sep_pred),
+            )[p_len - 1]
+        };
         let base_num_frames = if base_num_frames == 0 {
             num_frames
         } else {
@@ -856,6 +871,7 @@ impl Stage2PlannerV8 {
             num_phones: p_len,
             num_frames,
             base_num_frames,
+            base_final_separator_frames,
             effective_speed,
             durations,
             exp_dur,
